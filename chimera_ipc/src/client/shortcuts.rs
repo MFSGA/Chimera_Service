@@ -1,235 +1,99 @@
 use std::{
-    borrow::Cow,
     pin::Pin,
-    sync::OnceLock,
     task::{Context, Poll},
-    time::Duration,
 };
 
-use axum::body::Body;
-use backon::{BackoffBuilder, ExponentialBuilder};
-use futures_util::{SinkExt, Stream, StreamExt};
-use hyper::{Request, header::CONTENT_TYPE};
-use interprocess::local_socket::tokio::{Stream as LocalSocketStream, prelude::*};
-use tokio_tungstenite::{WebSocketStream, client_async, tungstenite::Message};
+use chimera_process_utils::reqwest_ext::NamedPipeRequestExt;
+use futures_util::{Stream, StreamExt};
+use reqwest_websocket::Message;
 
-use crate::{SERVICE_PLACEHOLDER, api, client::send_request};
+use crate::api::{
+    self,
+    contract::{
+        CoreCheck, CoreStart, CoreStop, CoreV2Operation, CoreV2Status, CoreV2Submit, LogsInspect,
+        LogsRetrieve, NetworkSetDns, NetworkTransparentProxyReconcile,
+        NetworkTransparentProxyStatusQuery, Status,
+    },
+    core::v2::{
+        CORE_V2_OPERATION_ENDPOINT, CORE_V2_STATUS_ENDPOINT, CORE_V2_SUBMIT_ENDPOINT, OperationInfo,
+    },
+    log::{LOGS_INSPECT_ENDPOINT, LOGS_RETRIEVE_ENDPOINT},
+    status::STATUS_ENDPOINT,
+    ws::events::{EVENT_URI, Event},
+};
 
-use super::ClientError;
+use super::{ClientError, Result};
 
-use std::result::Result as StdResult;
+pub use super::Client;
 
-pub struct Client<'a>(Cow<'a, str>);
-
-type Result<'a, T, E = ClientError<'a>> = StdResult<T, E>;
-
-impl<'a> Client<'a> {
-    pub fn new(placeholder: &'a str) -> Self {
-        Self(Cow::Borrowed(placeholder))
-    }
-
-    pub fn service_default() -> &'static Client<'static> {
-        static CLIENT: OnceLock<Client<'static>> = OnceLock::new();
-        CLIENT.get_or_init(|| Client::new(SERVICE_PLACEHOLDER))
-    }
-
-    /// Subscribe to events pushed by the Service over `/ws/events`.
-    ///
-    /// The connection uses the same local socket as HTTP requests. Windows
-    /// named-pipe busy errors are retried before the WebSocket handshake starts;
-    /// an established stream or a handshake failure is never replayed.
-    pub async fn events(&self) -> Result<'_, EventStream> {
-        const EVENT_URL: &str = "ws://chimera-service.localipc/ws/events";
-
-        let websocket = self.connect_event_stream(EVENT_URL).await?;
-        let events = futures_util::stream::unfold(
-            (websocket, false),
-            |(mut websocket, closed)| async move {
-                if closed {
-                    return None;
-                }
-                loop {
-                    match websocket.next().await {
-                        Some(Ok(Message::Text(text))) => {
-                            return Some((decode_event(text.as_bytes()), (websocket, false)));
-                        }
-                        Some(Ok(Message::Binary(bytes))) => {
-                            return Some((decode_event(&bytes), (websocket, false)));
-                        }
-                        Some(Ok(Message::Ping(payload))) => {
-                            if let Err(source) = websocket.send(Message::Pong(payload)).await {
-                                return Some((
-                                    Err(ClientError::WebSocket {
-                                        operation: api::ws::events::EVENT_URI,
-                                        source,
-                                    }),
-                                    (websocket, true),
-                                ));
-                            }
-                        }
-                        Some(Ok(Message::Pong(_))) => {}
-                        Some(Ok(Message::Close(_))) | None => return None,
-                        Some(Ok(_)) => {}
-                        Some(Err(source)) => {
-                            return Some((
-                                Err(ClientError::WebSocket {
-                                    operation: api::ws::events::EVENT_URI,
-                                    source,
-                                }),
-                                (websocket, true),
-                            ));
-                        }
-                    }
-                }
-            },
-        );
-        Ok(EventStream {
-            inner: Box::pin(events),
-        })
-    }
-
-    async fn connect_event_stream(
+impl Client {
+    pub async fn log_files(
         &self,
-        uri: &'static str,
-    ) -> Result<'_, WebSocketStream<LocalSocketStream>> {
-        let started = tokio::time::Instant::now();
-        let mut backoff = ExponentialBuilder::default()
-            .with_min_delay(Duration::from_millis(50))
-            .with_max_delay(Duration::from_millis(200))
-            .with_jitter()
-            .without_max_times()
-            .build();
-
-        loop {
-            let name = crate::utils::get_name(&self.0)?;
-            match LocalSocketStream::connect(name).await {
-                Ok(socket) => {
-                    return client_async(uri, socket)
-                        .await
-                        .map(|(websocket, _response)| websocket)
-                        .map_err(|source| ClientError::WebSocket {
-                            operation: api::ws::events::EVENT_URI,
-                            source,
-                        });
-                }
-                Err(error) if cfg!(windows) && error.raw_os_error() == Some(231) => {
-                    let Some(delay) = backoff.next() else {
-                        return Err(error.into());
-                    };
-                    if started.elapsed() + delay > Duration::from_secs(1) {
-                        return Err(error.into());
-                    }
-                    tokio::time::sleep(delay).await;
-                }
-                Err(error) => return Err(error.into()),
-            }
-        }
-    }
-
-    /// Call the same operation contract that the service registers.
-    pub async fn call<Op: api::contract::IpcOperation>(
-        &self,
-        body: Option<&Op::Req<'_>>,
-    ) -> Result<'_, api::contract::OpResponse<Op>> {
-        let builder = Request::builder().method(Op::METHOD).uri(Op::PATH);
-        let request = if let Some(body) = body {
-            builder
-                .header(CONTENT_TYPE, "application/json")
-                .body(Body::from(simd_json::serde::to_string(body)?))?
-        } else {
-            builder.body(Body::empty())?
-        };
-        let response = send_request(&self.0, request)
-            .await?
-            .cast_body::<api::contract::OpResponse<Op>>()
-            .await?;
-        if response.code != api::ResponseCode::Ok {
-            return Err(ClientError::ServerResponseFailed(api::R {
-                code: response.code,
-                msg: response.msg,
-                data: None,
-                ts: response.ts,
-                error_kind: response.error_kind,
-                retryable: response.retryable,
-            }));
-        }
-        Ok(response)
-    }
-
-    async fn call_data<Op: api::contract::IpcOperation>(
-        &self,
-        body: Option<&Op::Req<'_>>,
-    ) -> Result<'_, Op::Data> {
-        self.call::<Op>(body)
+    ) -> Result<chimera_logging::LogResult<Vec<chimera_logging::LogFileInfo>>> {
+        self.call::<api::contract::LogFiles>(None)
             .await?
             .data
             .ok_or(ClientError::EmptyData {
-                operation: Op::PATH,
+                operation: api::log::LOG_FILES_ENDPOINT,
+            })
+    }
+    pub async fn open_logs(
+        &self,
+        request: &api::log::OwnedLogRequest<chimera_logging::OpenLogs>,
+    ) -> Result<chimera_logging::LogResult<chimera_logging::LogSession>> {
+        self.call::<api::contract::LogOpen>(Some(request))
+            .await?
+            .data
+            .ok_or(ClientError::EmptyData {
+                operation: api::log::LOG_OPEN_ENDPOINT,
+            })
+    }
+    pub async fn query_logs(
+        &self,
+        request: &api::log::OwnedLogRequest<chimera_logging::QueryLogs>,
+    ) -> Result<chimera_logging::LogResult<chimera_logging::LogPage>> {
+        self.call::<api::contract::LogQuery>(Some(request))
+            .await?
+            .data
+            .ok_or(ClientError::EmptyData {
+                operation: api::log::LOG_QUERY_ENDPOINT,
+            })
+    }
+    pub async fn close_logs(
+        &self,
+        request: &api::log::OwnedLogRequest<String>,
+    ) -> Result<chimera_logging::LogResult<()>> {
+        self.call::<api::contract::LogClose>(Some(request))
+            .await?
+            .data
+            .ok_or(ClientError::EmptyData {
+                operation: api::log::LOG_CLOSE_ENDPOINT,
+            })
+    }
+    pub async fn status(&self) -> Result<api::status::StatusResBody<'static>> {
+        self.call::<Status>(None)
+            .await?
+            .data
+            .ok_or(ClientError::EmptyData {
+                operation: STATUS_ENDPOINT,
             })
     }
 
-    pub async fn status(&self) -> Result<'_, api::status::StatusResBody<'static>> {
-        self.call_data::<api::contract::Status>(None).await
+    pub async fn start_core(&self, payload: &api::core::start::CoreStartReq<'_>) -> Result<()> {
+        self.call::<CoreStart>(Some(payload)).await.map(|_| ())
     }
 
-    pub async fn start_core(&self, payload: &api::core::start::CoreStartReq<'_>) -> Result<'_, ()> {
-        self.call::<api::contract::CoreStart>(Some(payload))
-            .await
-            .map(|_| ())
+    pub async fn stop_core(&self) -> Result<()> {
+        self.call::<CoreStop>(None).await.map(|_| ())
     }
 
-    pub async fn check_config(
-        &self,
-        payload: &api::core::check::CoreCheckReq<'_>,
-    ) -> Result<'_, ()> {
-        self.call::<api::contract::CoreCheck>(Some(payload))
-            .await
-            .map(|_| ())
-    }
-
-    pub async fn stop_core(&self) -> Result<'_, ()> {
-        self.call::<api::contract::CoreStop>(None).await.map(|_| ())
-    }
-
-    pub async fn restart_core(&self) -> Result<'_, ()> {
+    pub async fn restart_core(&self) -> Result<()> {
         self.call::<api::contract::CoreRestart>(None)
             .await
             .map(|_| ())
     }
 
-    pub async fn submit_core(
-        &self,
-        payload: &api::core::v2::CoreSubmitReq<'_>,
-    ) -> Result<'_, api::core::v2::OperationInfo> {
-        self.call_data::<api::contract::CoreV2Submit>(Some(payload))
-            .await
-    }
-
-    pub async fn core_operation(
-        &self,
-        payload: &api::core::v2::CoreOperationReq<'_>,
-    ) -> Result<'_, api::core::v2::OperationInfo> {
-        self.call_data::<api::contract::CoreV2Operation>(Some(payload))
-            .await
-    }
-
-    pub async fn core_status_v2(&self) -> Result<'_, api::status::CoreInfos> {
-        self.call_data::<api::contract::CoreV2Status>(None).await
-    }
-
-    pub async fn core_api_connection(
-        &self,
-    ) -> Result<'_, Option<api::core::v2::CoreApiConnection>> {
-        Ok(self
-            .call::<api::contract::CoreV2ApiConnection>(None)
-            .await?
-            .data
-            .flatten())
-    }
-
-    pub async fn effective_config_v2(
-        &self,
-    ) -> Result<'_, Option<api::core::v2::CoreEffectiveConfig>> {
+    pub async fn effective_config_v2(&self) -> Result<Option<api::core::v2::CoreEffectiveConfig>> {
         Ok(self
             .call::<api::contract::CoreV2EffectiveConfig>(None)
             .await?
@@ -237,93 +101,217 @@ impl<'a> Client<'a> {
             .flatten())
     }
 
-    pub async fn log_files(
+    /// Dry-run a config against a core binary without touching the running one.
+    pub async fn check_config(&self, payload: &api::core::check::CoreCheckReq<'_>) -> Result<()> {
+        self.call::<CoreCheck>(Some(payload)).await.map(|_| ())
+    }
+
+    /// Submit one v2 control-plane operation. The reply is the operation's
+    /// admission-time snapshot; poll [`Self::core_operation`] for the result.
+    pub async fn submit_core(
         &self,
-    ) -> Result<'_, chimera_logging::LogResult<Vec<chimera_logging::LogFileInfo>>> {
-        self.call_data::<api::contract::LogFiles>(None).await
+        payload: &api::core::v2::CoreSubmitReq<'_>,
+    ) -> Result<OperationInfo> {
+        self.call::<CoreV2Submit>(Some(payload))
+            .await?
+            .data
+            .ok_or(ClientError::EmptyData {
+                operation: CORE_V2_SUBMIT_ENDPOINT,
+            })
     }
 
-    pub async fn open_logs(
+    /// Query one v2 operation, optionally long-polling for its terminal state.
+    pub async fn core_operation(
         &self,
-        payload: &api::log::OwnedLogRequest<chimera_logging::OpenLogs>,
-    ) -> Result<'_, chimera_logging::LogResult<chimera_logging::LogSession>> {
-        self.call_data::<api::contract::LogOpen>(Some(payload))
-            .await
+        payload: &api::core::v2::CoreOperationReq<'_>,
+    ) -> Result<OperationInfo> {
+        self.call::<CoreV2Operation>(Some(payload))
+            .await?
+            .data
+            .ok_or(ClientError::EmptyData {
+                operation: CORE_V2_OPERATION_ENDPOINT,
+            })
     }
 
-    pub async fn query_logs(
-        &self,
-        payload: &api::log::OwnedLogRequest<chimera_logging::QueryLogs>,
-    ) -> Result<'_, chimera_logging::LogResult<chimera_logging::LogPage>> {
-        self.call_data::<api::contract::LogQuery>(Some(payload))
-            .await
+    /// Read the applied process's API credentials over the protected IPC socket.
+    pub async fn core_api_connection(&self) -> Result<Option<api::core::v2::CoreApiConnection>> {
+        Ok(self
+            .call::<api::contract::CoreV2ApiConnection>(None)
+            .await?
+            .data
+            .flatten())
     }
 
-    pub async fn close_logs(
-        &self,
-        payload: &api::log::OwnedLogRequest<String>,
-    ) -> Result<'_, chimera_logging::LogResult<()>> {
-        self.call_data::<api::contract::LogClose>(Some(payload))
-            .await
+    /// The daemon's canonical core status projection.
+    pub async fn core_status_v2(&self) -> Result<api::status::CoreInfos> {
+        self.call::<CoreV2Status>(None)
+            .await?
+            .data
+            .ok_or(ClientError::EmptyData {
+                operation: CORE_V2_STATUS_ENDPOINT,
+            })
     }
 
-    pub async fn inspect_logs(&self) -> Result<'_, api::log::LogsResBody<'static>> {
-        self.call_data::<api::contract::LogsInspect>(None).await
+    pub async fn inspect_logs(&self) -> Result<api::log::LogsResBody<'static>> {
+        self.call::<LogsInspect>(None)
+            .await?
+            .data
+            .ok_or(ClientError::EmptyData {
+                operation: LOGS_INSPECT_ENDPOINT,
+            })
     }
 
-    pub async fn retrieve_logs(&self) -> Result<'_, api::log::LogsResBody<'static>> {
-        self.call_data::<api::contract::LogsRetrieve>(None).await
+    pub async fn retrieve_logs(&self) -> Result<api::log::LogsResBody<'static>> {
+        self.call::<LogsRetrieve>(None)
+            .await?
+            .data
+            .ok_or(ClientError::EmptyData {
+                operation: LOGS_RETRIEVE_ENDPOINT,
+            })
     }
 
     pub async fn set_dns(
         &self,
         payload: &api::network::set_dns::NetworkSetDnsReq<'_>,
-    ) -> Result<'_, ()> {
-        self.call::<api::contract::NetworkSetDns>(Some(payload))
-            .await
-            .map(|_| ())
+    ) -> Result<()> {
+        self.call::<NetworkSetDns>(Some(payload)).await.map(|_| ())
     }
 
     pub async fn reconcile_transparent_proxy(
         &self,
         payload: &api::network::transparent_proxy::NetworkTransparentProxyRequest,
-    ) -> Result<'_, api::network::transparent_proxy::NetworkTransparentProxyStatus> {
-        self.call_data::<api::contract::NetworkTransparentProxyReconcile>(Some(payload))
-            .await
+    ) -> Result<api::network::transparent_proxy::NetworkTransparentProxyStatus> {
+        self.call::<NetworkTransparentProxyReconcile>(Some(payload))
+            .await?
+            .data
+            .ok_or(ClientError::EmptyData {
+                operation:
+                    api::network::transparent_proxy::NETWORK_TRANSPARENT_PROXY_RECONCILE_ENDPOINT,
+            })
     }
 
     pub async fn transparent_proxy_status(
         &self,
-    ) -> Result<'_, api::network::transparent_proxy::NetworkTransparentProxyStatus> {
-        self.call_data::<api::contract::NetworkTransparentProxyStatusQuery>(None)
+    ) -> Result<api::network::transparent_proxy::NetworkTransparentProxyStatus> {
+        self.call::<NetworkTransparentProxyStatusQuery>(None)
+            .await?
+            .data
+            .ok_or(ClientError::EmptyData {
+                operation:
+                    api::network::transparent_proxy::NETWORK_TRANSPARENT_PROXY_STATUS_ENDPOINT,
+            })
+    }
+
+    /// Subscribe to the events pushed by the service over `/ws/events`.
+    ///
+    /// Snapshot first: the service pushes one [`Event::CoreStatusChanged`] the
+    /// moment the socket opens, one after every dropped-event recovery, and one
+    /// per manager transition — including the `Starting`/`Restarting`
+    /// transitions the two-valued [`Event::CoreStateChanged`] cannot express.
+    /// There is nothing to negotiate and no version parameter to pass; the
+    /// service ignores the query string.
+    ///
+    /// [`Event::CoreStateChanged`] keeps arriving alongside the snapshots, so a
+    /// consumer of both sees each transition twice. The snapshot is idempotent,
+    /// so the simplest correct handling is to let the last frame win.
+    pub async fn events(&self) -> Result<EventStream> {
+        let response = self
+            .get(EVENT_URI)
+            .upgrade_with_named_pipe_retry()
             .await
+            .map_err(|source| ClientError::WebSocket {
+                operation: EVENT_URI,
+                source,
+            })?;
+        let websocket =
+            response
+                .into_websocket()
+                .await
+                .map_err(|source| ClientError::WebSocket {
+                    operation: EVENT_URI,
+                    source,
+                })?;
+        let stream = websocket.filter_map(|message| async move {
+            let bytes = match message {
+                Ok(Message::Binary(bytes)) => bytes,
+                Ok(Message::Text(text)) => text.into(),
+                // pings are answered internally, everything else is not an event
+                Ok(_) => return None,
+                Err(source) => {
+                    return Some(Err(ClientError::WebSocket {
+                        operation: EVENT_URI,
+                        source,
+                    }));
+                }
+            };
+            Some(
+                serde_json::from_slice(&bytes).map_err(|source| ClientError::Decode {
+                    operation: EVENT_URI,
+                    source,
+                }),
+            )
+        });
+        Ok(EventStream {
+            inner: Box::pin(stream),
+        })
     }
 }
 
-fn decode_event(bytes: &[u8]) -> Result<'static, api::ws::events::Event> {
-    serde_json::from_slice(bytes).map_err(|source| ClientError::EventDecode {
-        operation: api::ws::events::EVENT_URI,
-        source,
-    })
-}
-
-/// A decoded event stream from the local IPC Service endpoint.
+/// A stream of [`Event`]s pushed by the service.
 pub struct EventStream {
-    inner: Pin<Box<dyn Stream<Item = Result<'static, api::ws::events::Event>> + Send>>,
+    inner: Pin<Box<dyn Stream<Item = Result<Event>> + Send>>,
 }
 
 impl Stream for EventStream {
-    type Item = Result<'static, api::ws::events::Event>;
+    type Item = Result<Event>;
 
-    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.inner.poll_next_unpin(context)
+    #[inline]
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.inner.poll_next_unpin(cx)
     }
 }
 
 impl std::fmt::Debug for EventStream {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("EventStream")
-            .finish_non_exhaustive()
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EventStream").finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod api_connection_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn applied_binding_and_unavailable_binding_decode_through_the_contract() {
+        use api::{RBuilder, core::v2::CoreApiConnection, status::CoreControllerInfo};
+        use axum::{Json, Router, routing::get};
+        for connection in [
+            None,
+            Some(CoreApiConnection {
+                instance_id: "process-id".into(),
+                controller: CoreControllerInfo::Http("http://127.0.0.1:9090/".into()),
+                secret: Some("controller-secret".into()),
+            }),
+        ] {
+            let expected = connection.clone();
+            let router = Router::new().route(
+                api::core::v2::CORE_V2_API_CONNECTION_ENDPOINT,
+                get(move || {
+                    let connection = connection.clone();
+                    async move { Json(RBuilder::success(connection)) }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap();
+            });
+            let client = Client {
+                client: reqwest::Client::builder().no_proxy().build().unwrap(),
+                base_url: format!("http://{address}/").parse().unwrap(),
+            };
+            assert_eq!(client.core_api_connection().await.unwrap(), expected);
+            server.abort();
+        }
     }
 }

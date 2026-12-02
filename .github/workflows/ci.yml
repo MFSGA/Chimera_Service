@@ -49,6 +49,8 @@ jobs:
         run: cargo clippy --all-targets --all-features
       - name: Core manager lifecycle integration tests
         run: cargo test --locked -p chimera-core-manager --features test-hooks --tests --no-fail-fast
+      - name: Named pipe retry tests
+        run: cargo test --locked -p chimera-utils --features reqwest --lib reqwest_ext::
       - name: IPC contract tests
         run: cargo test --locked -p chimera-ipc --all-features
       - name: Service runtime and executable tests

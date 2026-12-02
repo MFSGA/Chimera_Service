@@ -15,7 +15,7 @@
 
 use std::fmt::Debug;
 
-use hyper::Method;
+use http::Method;
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
