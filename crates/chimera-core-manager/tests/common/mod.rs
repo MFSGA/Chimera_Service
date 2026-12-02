@@ -1,6 +1,8 @@
 //! Shared utilities for chimera-core-manager integration tests.
 #![allow(dead_code)]
 
+pub mod real;
+
 use std::{sync::Arc, time::Duration};
 
 use camino::{Utf8Path, Utf8PathBuf};
