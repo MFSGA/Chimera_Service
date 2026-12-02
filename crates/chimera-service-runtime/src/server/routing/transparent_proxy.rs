@@ -1,15 +1,13 @@
+use chimera_ipc::{
+    api::contract::{NetworkTransparentProxyReconcile, NetworkTransparentProxyStatusQuery},
+    server::RegisterOperation,
+};
 use std::borrow::Cow;
 
-use axum::{
-    Json, Router,
-    extract::State,
-    http::StatusCode,
-    routing::{get, post},
-};
+use axum::{Json, Router, extract::State, http::StatusCode};
 use chimera_ipc::api::{
     RBuilder,
     network::transparent_proxy::{
-        NETWORK_TRANSPARENT_PROXY_RECONCILE_ENDPOINT, NETWORK_TRANSPARENT_PROXY_STATUS_ENDPOINT,
         NetworkTransparentProxyReconcileRes, NetworkTransparentProxyRequest,
         NetworkTransparentProxyStatusRes,
     },
@@ -19,11 +17,8 @@ use super::AppState;
 
 pub fn setup() -> Router<AppState> {
     Router::new()
-        .route(
-            NETWORK_TRANSPARENT_PROXY_RECONCILE_ENDPOINT,
-            post(reconcile),
-        )
-        .route(NETWORK_TRANSPARENT_PROXY_STATUS_ENDPOINT, get(status))
+        .register(NetworkTransparentProxyReconcile, reconcile)
+        .register(NetworkTransparentProxyStatusQuery, status)
 }
 
 async fn reconcile(
@@ -53,7 +48,9 @@ async fn status(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use chimera_ipc::api::network::transparent_proxy::{
+        NETWORK_TRANSPARENT_PROXY_RECONCILE_ENDPOINT, NETWORK_TRANSPARENT_PROXY_STATUS_ENDPOINT,
+    };
 
     #[test]
     fn route_contract_uses_protected_local_service_endpoints() {

@@ -1,12 +1,11 @@
-use axum::{
-    Json, Router,
-    extract::State,
-    http::StatusCode,
-    routing::{get, post},
-};
-use chimera_ipc::api::{
-    RBuilder,
-    log::{LOGS_INSPECT_ENDPOINT, LOGS_RETRIEVE_ENDPOINT, LogsRes, LogsResBody},
+use axum::{Json, Router, extract::State, http::StatusCode};
+use chimera_ipc::{
+    api::{
+        RBuilder,
+        contract::{LogClose, LogFiles, LogOpen, LogQuery, LogsInspect, LogsRetrieve},
+        log::{LogsRes, LogsResBody},
+    },
+    server::RegisterOperation,
 };
 
 pub fn setup<S>() -> Router<S>
@@ -14,8 +13,8 @@ where
     S: Clone + Send + Sync + 'static,
 {
     Router::new()
-        .route(LOGS_RETRIEVE_ENDPOINT, get(retrieve_logs))
-        .route(LOGS_INSPECT_ENDPOINT, get(inspect_logs))
+        .register(LogsRetrieve, retrieve_logs)
+        .register(LogsInspect, inspect_logs)
 }
 
 pub async fn retrieve_logs() -> (StatusCode, Json<LogsRes<'static>>) {
@@ -31,21 +30,15 @@ pub async fn inspect_logs() -> (StatusCode, Json<LogsRes<'static>>) {
 }
 
 use super::AppState;
-use chimera_ipc::api::{
-    R,
-    log::{
-        LOG_CLOSE_ENDPOINT, LOG_FILES_ENDPOINT, LOG_OPEN_ENDPOINT, LOG_QUERY_ENDPOINT,
-        OwnedLogRequest,
-    },
-};
+use chimera_ipc::api::{R, log::OwnedLogRequest};
 use chimera_logging::{LogError, LogFileInfo, LogPage, LogResult, LogSession, OpenLogs, QueryLogs};
 
 pub fn sessions() -> Router<AppState> {
     Router::new()
-        .route(LOG_FILES_ENDPOINT, get(list_files))
-        .route(LOG_OPEN_ENDPOINT, post(open_session))
-        .route(LOG_QUERY_ENDPOINT, post(query_session))
-        .route(LOG_CLOSE_ENDPOINT, post(close_session))
+        .register(LogFiles, list_files)
+        .register(LogOpen, open_session)
+        .register(LogQuery, query_session)
+        .register(LogClose, close_session)
         .layer(axum::extract::DefaultBodyLimit::max(16 * 1024))
 }
 async fn bounded<T: serde::Serialize + serde::de::DeserializeOwned + std::fmt::Debug>(

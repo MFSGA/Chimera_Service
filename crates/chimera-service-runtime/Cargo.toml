@@ -23,7 +23,7 @@ name = "chimera_service"
 
 [dependencies]
 chimera-logging = { path = "../chimera-logging" }
-tokio = { workspace = true, features = ["full"] }
+tokio = { workspace = true, features = ["full", "test-util"] }
 ctrlc = { version = "3", features = ["termination"] }
 
 tracing-panic = "0.1"
@@ -80,7 +80,7 @@ dunce = "1.0.5"
 futures-util = { workspace = true }
 dashmap = "6"
 axum = { workspace = true, features = ["macros"] }
-tower-http = { version = "0.7", features = ["trace"] }
+tower-http = { version = "0.7", features = ["trace", "catch-panic", "request-id"] }
 camino = { version = "1.1", features = ["serde1"] }
 
 sysinfo = "0.39.0"
@@ -95,6 +95,7 @@ chrono = { workspace = true }
 rustc_version = "0.4"
 
 [dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
 tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
