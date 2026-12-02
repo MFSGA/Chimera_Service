@@ -48,6 +48,12 @@ pub fn install(ctx: InstallCommand) -> Result<(), CommandError> {
     if !service_config_dir.exists() {
         std::fs::create_dir_all(&service_config_dir)?;
     }
+    #[cfg(unix)]
+    crate::utils::native_store_owner::FsOwnerBindingStore::new(
+        &service_config_dir,
+        &ctx.nyanpasu_data_dir,
+    )
+    .save(&ctx.user)?;
     let binary_name = format!("{}{}", APP_NAME, std::env::consts::EXE_SUFFIX);
     #[cfg(not(target_os = "linux"))]
     let service_binary = service_data_dir.join(binary_name);

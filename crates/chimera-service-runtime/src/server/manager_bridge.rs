@@ -210,6 +210,7 @@ impl CoreManagerService {
             local_ipc_policy,
             None,
             Arc::new(super::controller_access::UnavailableControllerAccess),
+            None,
         )
         .await
     }
@@ -219,6 +220,7 @@ impl CoreManagerService {
         local_ipc_policy: LocalIpcPolicy,
         controller_dir: Option<Utf8PathBuf>,
         access: Arc<dyn chimera_core_manager::ControllerAccess>,
+        native_store: Option<Arc<dyn chimera_core_manager::native_store::NativeStore>>,
     ) -> Result<Self, anyhow::Error> {
         let digest = chimera_core_manager::payload_digest(dirs.runtime.as_str().as_bytes());
         // Leave room for the directory and epoch within sockaddr_un on macOS.
@@ -242,7 +244,13 @@ impl CoreManagerService {
                 "State:/Network/Service/chimera-dns/DNS".into(),
             ),
         ));
-        let manager = manager.controller_access(access).build().await?;
+        let manager = manager.controller_access(access);
+        let manager = if let Some(store) = native_store {
+            manager.native_store(store)
+        } else {
+            manager
+        };
+        let manager = manager.build().await?;
         let core_control =
             CoreControl::spawn(manager.clone(), ControlOptions::new(source_dir, dirs.data));
         Ok(Self {

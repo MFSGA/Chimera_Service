@@ -104,5 +104,6 @@ check_elevation = "0.2.4"
 windows = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
+tempfile = "3"
 libc = "0.2"
 whoami = "1"

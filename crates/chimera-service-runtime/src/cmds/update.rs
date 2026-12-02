@@ -17,6 +17,16 @@ pub struct UpdateCommand {
     /// Copy this binary over the installed service instead of the running one
     #[clap(long, value_name = "PATH")]
     from: Option<PathBuf>,
+
+    /// Desktop user for native store ownership, paired with the data directory.
+    #[cfg(unix)]
+    #[clap(long, requires = "nyanpasu_data_dir")]
+    user: Option<String>,
+
+    /// Desktop data directory for the native store owner binding.
+    #[cfg(unix)]
+    #[clap(long, requires = "user")]
+    nyanpasu_data_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,12 +111,24 @@ pub async fn update(ctx: UpdateCommand) -> Result<(), CommandError> {
             Some(installed) => println!("installed version: {installed}"),
             None => println!("installed version: unknown (the service did not answer)"),
         }
+        #[cfg(unix)]
+        if let (Some(user), Some(data)) = (&ctx.user, &ctx.nyanpasu_data_dir) {
+            println!("would bind native store owner: {user} ({})", data.display());
+        }
         println!("{}", plan.summary());
         return Ok(());
     }
 
     if !service_data_dir.exists() {
         tokio::fs::create_dir_all(&service_data_dir).await?;
+    }
+    #[cfg(unix)]
+    if let (Some(user), Some(data)) = (&ctx.user, &ctx.nyanpasu_data_dir) {
+        crate::utils::native_store_owner::FsOwnerBindingStore::new(
+            crate::utils::dirs::service_config_dir(),
+            data,
+        )
+        .save(user)?;
     }
     match plan {
         UpdatePlan::Seed => {
@@ -135,6 +157,31 @@ pub async fn update(ctx: UpdateCommand) -> Result<(), CommandError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn owner_binding_arguments_must_be_paired() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            update: UpdateCommand,
+        }
+        assert!(Cli::try_parse_from(["update"]).is_ok());
+        assert!(Cli::try_parse_from(["update", "--user", "desktop"]).is_err());
+        assert!(Cli::try_parse_from(["update", "--nyanpasu-data-dir", "/data"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "update",
+                "--check",
+                "--user",
+                "desktop",
+                "--nyanpasu-data-dir",
+                "/data"
+            ])
+            .is_ok()
+        );
+    }
 
     fn version(raw: &str) -> Version {
         Version::parse(raw).unwrap()

@@ -37,8 +37,25 @@ pub async fn run(
             .map_err(|path| anyhow::anyhow!("core runtime dir is not UTF-8: {}", path.display()))?;
     let data_dir = camino::Utf8PathBuf::from_path_buf(runtime.nyanpasu_data_dir.clone())
         .map_err(|path| anyhow::anyhow!("nyanpasu data dir is not UTF-8: {}", path.display()))?;
+    #[cfg(unix)]
+    let owner = crate::utils::native_store_owner::FsOwnerBindingStore::new(
+        &runtime.service_config_dir,
+        &runtime.nyanpasu_data_dir,
+    )
+    .load()?;
+    #[cfg(unix)]
+    let socket_owner_uid = owner.map(|owner| owner.uid);
+    let native_store = native_store_for_host(
+        &runtime,
+        #[cfg(unix)]
+        owner,
+    )?;
     let (controller_dir, access): (_, Arc<dyn chimera_core_manager::ControllerAccess>) =
-        controller_access_for_host(sids)?;
+        controller_access_for_host(
+            sids,
+            #[cfg(target_os = "linux")]
+            socket_owner_uid,
+        )?;
     let core_manager = CoreManager::with_controller_access(
         ServiceDirs {
             runtime: runtime_dir,
@@ -47,6 +64,7 @@ pub async fn run(
         local_ipc_policy,
         controller_dir,
         access,
+        native_store,
     )
     .await?;
     let hub = EventHub::new();
@@ -134,7 +152,10 @@ pub async fn run(
         Some(async move {
             shutdown_token.cancelled().await;
         }),
+        #[cfg(windows)]
         sids,
+        #[cfg(unix)]
+        socket_owner_uid,
     );
     tokio::pin!(server);
     enum ServerExit<E> {
@@ -181,6 +202,45 @@ pub async fn run(
     Ok(())
 }
 
+/// A privileged host must never infer the desktop UID from its own UID.
+fn native_store_for_host(
+    runtime: &RuntimeInfos,
+    #[cfg(unix)] owner: Option<crate::utils::native_store_owner::UnixOwner>,
+) -> anyhow::Result<Option<Arc<dyn chimera_core_manager::native_store::NativeStore>>> {
+    use chimera_core_manager::native_store::{FsNativeStore, StoreOwner, legacy_kind};
+    #[cfg(unix)]
+    let owner = match owner {
+        Some(owner) => StoreOwner::Unix {
+            uid: owner.uid,
+            gid: owner.gid,
+        },
+        None => {
+            // Existing 1.12 installations can still be updated by a GUI
+            // that does not supply the new owner arguments. Do not create
+            // root-owned native storage while the explicit binding is absent.
+            tracing::warn!(
+                "native store owner is unbound; reinstall or update with explicit owner and data directory to enable native storage"
+            );
+            return Ok(None);
+        }
+    };
+    #[cfg(windows)]
+    let owner = StoreOwner::current();
+    let data_dir = camino::Utf8PathBuf::from_path_buf(runtime.nyanpasu_data_dir.clone())
+        .map_err(|path| anyhow::anyhow!("data dir is not UTF-8: {}", path.display()))?;
+    let typed = runtime.nyanpasu_config_dir.join("application.yaml");
+    let config = if typed.try_exists()? {
+        typed
+    } else {
+        runtime.nyanpasu_config_dir.join("chimera-config.yaml")
+    };
+    Ok(Some(Arc::new(FsNativeStore::new(
+        data_dir,
+        owner,
+        legacy_kind(&config)?,
+    ))))
+}
+
 async fn drain<E: std::error::Error + Send + Sync + 'static>(
     server: impl std::future::Future<Output = Result<(), E>> + Unpin,
 ) -> Result<(), anyhow::Error> {
@@ -196,6 +256,7 @@ async fn drain<E: std::error::Error + Send + Sync + 'static>(
 fn controller_access_for_host(
     #[cfg(windows)] sids: &[&str],
     #[cfg(not(windows))] _sids: (),
+    #[cfg(target_os = "linux")] desktop_uid: Option<u32>,
 ) -> anyhow::Result<(
     Option<camino::Utf8PathBuf>,
     Arc<dyn chimera_core_manager::ControllerAccess>,
@@ -215,7 +276,7 @@ fn controller_access_for_host(
         let mut buffer = vec![0u8; 16 * 1024];
         let error = unsafe {
             libc::getgrnam_r(
-                c"nyanpasu".as_ptr(),
+                c"chimera".as_ptr(),
                 group.as_mut_ptr(),
                 buffer.as_mut_ptr().cast(),
                 buffer.len(),
@@ -225,7 +286,12 @@ fn controller_access_for_host(
         if error == 0 && !result.is_null() {
             let gid = unsafe { group.assume_init().gr_gid };
             let root = std::path::Path::new("/var/run/nyanpasu-core");
-            match controller_access::UnixControllerAccess::prepare(root, gid) {
+            match controller_access::UnixControllerAccess::prepare(
+                root,
+                gid,
+                #[cfg(target_os = "linux")]
+                desktop_uid,
+            ) {
                 Ok(access) => {
                     let path = root
                         .canonicalize()
@@ -244,4 +310,39 @@ fn controller_access_for_host(
         None,
         Arc::new(controller_access::UnavailableControllerAccess),
     ))
+}
+
+#[cfg(all(test, unix))]
+mod native_store_tests {
+    use super::*;
+    use crate::utils::native_store_owner::UnixOwner;
+
+    #[test]
+    fn only_bound_installations_enable_native_storage() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = RuntimeInfos {
+            service_data_dir: dir.path().join("service-data"),
+            service_config_dir: dir.path().join("service-config"),
+            nyanpasu_config_dir: dir.path().join("app-config"),
+            nyanpasu_data_dir: dir.path().join("app-data"),
+            nyanpasu_app_dir: dir.path().join("app"),
+        };
+        assert!(native_store_for_host(&runtime, None).unwrap().is_none());
+        std::fs::create_dir(&runtime.nyanpasu_data_dir).unwrap();
+        let store = native_store_for_host(
+            &runtime,
+            Some(UnixOwner {
+                uid: unsafe { libc::geteuid() },
+                gid: unsafe { libc::getegid() },
+            }),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(store.data_dir().as_std_path(), runtime.nyanpasu_data_dir);
+        assert!(
+            store
+                .acquire(chimera_core_manager::CoreKind::Mihomo)
+                .is_ok()
+        );
+    }
 }
