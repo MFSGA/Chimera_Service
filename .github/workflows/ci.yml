@@ -49,6 +49,8 @@ jobs:
         run: cargo clippy --all-targets --all-features
       - name: Core manager lifecycle integration tests
         run: cargo test --locked -p chimera-core-manager --features test-hooks --tests --no-fail-fast
+      - name: Service runtime and executable tests
+        run: cargo test --locked -p chimera-service-runtime -p chimera-service
       - name: Windows security unit tests
         if: runner.os == 'Windows'
         run: cargo test --locked -p chimera-windows-security
