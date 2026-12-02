@@ -276,7 +276,16 @@ async fn read_epoch_pid_file_once(path: &Path) -> std::io::Result<Option<EpochPi
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     }
-    let raw = tokio::fs::read(path).await?;
+    // A previous supervisor may remove its record while exiting, between
+    // the metadata check and the read. Treat that exact disappearance like
+    // an absent record, not a filesystem failure or proof of process death.
+    #[cfg(test)]
+    tests::disappear_after_metadata(path)?;
+    let raw = match tokio::fs::read(path).await {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
     let raw = String::from_utf8(raw).map_err(|_| invalid_data("epoch pid record is not UTF-8"))?;
     parse_epoch_record(&raw).map(Some)
 }
@@ -1631,6 +1640,7 @@ mod tests {
         reads: VecDeque<Option<std::io::Error>>,
         removals: VecDeque<Option<std::io::Error>>,
         read_attempts: usize,
+        disappear_on_read: Option<usize>,
         remove_attempts: usize,
         processes: BTreeMap<u32, FakeProcess>,
     }
@@ -1659,6 +1669,19 @@ mod tests {
                 }
             })
             .unwrap_or(Ok(()))
+    }
+
+    pub(super) fn disappear_after_metadata(path: &Path) -> std::io::Result<()> {
+        let disappear = FAULTS
+            .try_with(|faults| {
+                let faults = faults.borrow();
+                faults.disappear_on_read == Some(faults.read_attempts)
+            })
+            .unwrap_or(false);
+        if disappear {
+            std::fs::remove_file(path)?;
+        }
+        Ok(())
     }
 
     pub(super) fn injected_identity(pid: u32) -> Option<std::io::Result<Option<ProcessIdentity>>> {
@@ -1730,6 +1753,28 @@ mod tests {
             },
         );
         (dir, path, record, faults)
+    }
+
+    #[tokio::test]
+    async fn record_disappearing_between_stat_and_read_is_not_a_fatal_io_error() {
+        for (attempt, expected, signals) in [
+            (1, OrphanReapOutcome::NotFound, 0),
+            (2, OrphanReapOutcome::Killed, 1),
+        ] {
+            let (dir, path, record, mut faults) = reap_fixture();
+            faults.disappear_on_read = Some(attempt);
+            FAULTS
+                .scope(RefCell::new(faults), async {
+                    let outcome = reap_epoch_pid_file(&path, dir.path()).await.unwrap();
+                    assert_eq!(outcome, expected);
+                    assert!(!path.exists());
+                    FAULTS.with(|faults| {
+                        let faults = faults.borrow();
+                        assert_eq!(faults.processes[&record.pid].signals, signals);
+                    });
+                })
+                .await;
+        }
     }
 
     #[tokio::test(start_paused = true)]
