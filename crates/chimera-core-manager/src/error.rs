@@ -75,6 +75,12 @@ pub enum Error {
     NativeStore(#[from] crate::native_store::StoreError),
     #[error(transparent)]
     Process(#[from] chimera_utils::process::ProcessError),
+    #[error("core log filesystem operation failed at {path}: {source}")]
+    LogSinkIo {
+        path: Utf8PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error(transparent)]
     Api(#[from] clash_api::Error),
     #[error("failed to process config YAML: {0}")]
@@ -127,6 +133,7 @@ impl Error {
             | Self::StartupFailed { .. }
             | Self::Process(_)
             | Self::Api(_)
+            | Self::LogSinkIo { .. }
             | Self::Io(_) => None,
         }
     }

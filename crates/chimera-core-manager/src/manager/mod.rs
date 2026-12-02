@@ -378,18 +378,46 @@ impl CoreManager {
         // Subscribed here rather than inside the task, and before any instance
         // can exist, so the sink cannot miss the start-up burst.
         let (log_dir, log_sink) = if options.log_sink_enabled {
-            let dir = log_sink::prepare_dir(store.dir()).await?;
-            let handle = log_sink::spawn(
-                dir.clone(),
-                SinkOptions {
-                    max_bytes: options.log_max_bytes,
-                    max_files: options.log_max_files,
-                },
-                log_tx.subscribe(),
-                options.cancel_token.child_token(),
-            )
-            .await?;
-            (Some(dir), Some(handle))
+            let prepared = async {
+                let dir = log_sink::prepare_dir(store.dir()).await?;
+                let handle = log_sink::spawn(
+                    dir.clone(),
+                    SinkOptions {
+                        max_bytes: options.log_max_bytes,
+                        max_files: options.log_max_files,
+                    },
+                    log_tx.subscribe(),
+                    options.cancel_token.child_token(),
+                )
+                .await?;
+                Ok::<_, Error>((Some(dir), Some(handle)))
+            }
+            .await;
+            match prepared {
+                Ok(sink) => sink,
+                Err(error) => {
+                    let path = match &error {
+                        Error::UnsafeRuntimeArtifact(path) => path,
+                        Error::LogSinkIo { path, source }
+                            if matches!(
+                                source.kind(),
+                                std::io::ErrorKind::IsADirectory
+                                    | std::io::ErrorKind::NotADirectory
+                            ) =>
+                        {
+                            path
+                        }
+                        _ => return Err(error),
+                    };
+                    tracing::warn!(
+                        %path,
+                        %error,
+                        action = "disabled disk logging; memory log broadcast remains available",
+                        "invalid core log filesystem node"
+                    );
+                    (None, None)
+                }
+            }
         } else {
             (None, None)
         };

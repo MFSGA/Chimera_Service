@@ -530,6 +530,7 @@ dependencies = [
 name = "chimera-core-manager"
 version = "1.2.0"
 dependencies = [
+ "backon",
  "camino",
  "chimera-clash-api",
  "chimera-service-core-metadata",

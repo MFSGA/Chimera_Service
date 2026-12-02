@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+backon = "1.6"
 chimera-core-metadata = { package = "chimera-service-core-metadata", path = "../chimera-core-metadata" }
 clash-api = { package = "chimera-clash-api", path = "../chimera-clash-api" }
 chimera-utils = { workspace = true, features = ["process"] }
@@ -27,6 +28,7 @@ zerocopy = { version = "0.8", features = ["derive", "simd"] }
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
 
 [features]
 default = []
