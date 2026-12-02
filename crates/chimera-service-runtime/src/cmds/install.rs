@@ -1,8 +1,8 @@
 use std::{env::current_exe, ffi::OsString, path::PathBuf};
 
-use service_manager::{ServiceInstallCtx, ServiceLabel, ServiceStatus, ServiceStatusCtx};
+use service_manager::{ServiceInstallCtx, ServiceLabel, ServiceStatus};
 
-use crate::consts::{APP_NAME, SERVICE_LABEL};
+use crate::consts::SERVICE_LABEL;
 
 use super::CommandError;
 
@@ -29,9 +29,7 @@ pub fn install(ctx: InstallCommand) -> Result<(), CommandError> {
     let manager = crate::utils::get_service_manager()?;
     // before we install the service, we need to check if the service is already installed
     if !matches!(
-        manager.status(ServiceStatusCtx {
-            label: label.clone(),
-        })?,
+        crate::utils::service::status(manager.as_ref(), &label)?,
         ServiceStatus::NotInstalled
     ) {
         return Err(CommandError::ServiceAlreadyInstalled);
@@ -54,11 +52,7 @@ pub fn install(ctx: InstallCommand) -> Result<(), CommandError> {
         &ctx.nyanpasu_data_dir,
     )
     .save(&ctx.user)?;
-    let binary_name = format!("{}{}", APP_NAME, std::env::consts::EXE_SUFFIX);
-    #[cfg(not(target_os = "linux"))]
-    let service_binary = service_data_dir.join(binary_name);
-    #[cfg(target_os = "linux")]
-    let service_binary = PathBuf::from("/usr/bin").join(binary_name);
+    let service_binary = crate::utils::dirs::service_binary_path();
     let current_binary = current_exe()?;
     // Prevent both src and target binary are the same
     // It possible happens when a app was installed by a linux package manager
@@ -122,7 +116,7 @@ pub fn install(ctx: InstallCommand) -> Result<(), CommandError> {
     })?;
     // Confirm the service is installed
     if matches!(
-        manager.status(ServiceStatusCtx { label })?,
+        crate::utils::service::status(manager.as_ref(), &label)?,
         ServiceStatus::NotInstalled
     ) {
         tracing::error!("Service install failed");

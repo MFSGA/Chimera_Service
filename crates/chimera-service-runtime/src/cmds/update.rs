@@ -1,68 +1,86 @@
 use std::path::PathBuf;
 
-use chimera_ipc::client::shortcuts::Client;
+use chimera_ipc::client::shortcuts;
 use semver::Version;
 use tokio::task::spawn_blocking;
 
-use crate::consts::{APP_NAME, APP_VERSION};
+use crate::consts::APP_VERSION;
 
 use super::CommandError;
 
 #[derive(Debug, clap::Args)]
 pub struct UpdateCommand {
-    /// Report what an update would do without modifying files or services
+    /// Report what an update would do and exit, without touching anything
     #[clap(long, default_value = "false")]
     pub(super) check: bool,
 
-    /// Copy this binary over the installed service instead of the running one
+    /// Copy this binary over the installed service instead of the running one.
+    /// The version comparison still uses the running binary's version.
     #[clap(long, value_name = "PATH")]
     from: Option<PathBuf>,
 
-    /// Desktop user for native store ownership, paired with the data directory.
+    /// Bind native core data to this desktop user when upgrading an older installation
     #[cfg(unix)]
     #[clap(long, requires = "nyanpasu_data_dir")]
     user: Option<String>,
-
-    /// Desktop data directory for the native store owner binding.
+    /// The desktop data directory belonging to --user
     #[cfg(unix)]
     #[clap(long, requires = "user")]
     nyanpasu_data_dir: Option<PathBuf>,
 }
 
+/// What `update` would do. Split out of [`update`] so the branch table can be
+/// tested without a service, a filesystem or an IPC endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UpdatePlan {
+    /// No installed binary: copy the source into place, nothing to stop.
     Seed,
+    /// The service is not answering: overwrite the binary where it lies.
     ReplaceOffline,
+    /// The installed service is older: stop, overwrite, start again.
     StopReplaceStart,
+    /// The binary is current, but the service must reload its owner binding.
+    Restart,
+    /// The installed service is not older than the source: do nothing.
     UpToDate,
 }
 
 impl UpdatePlan {
+    /// The line `--check` prints.
     fn summary(self) -> &'static str {
         match self {
-            Self::Seed => "would install: no service binary is present",
-            Self::ReplaceOffline => "would replace: the service is not answering",
-            Self::StopReplaceStart => {
+            UpdatePlan::Seed => "would install: no service binary is present",
+            UpdatePlan::ReplaceOffline => "would replace: the service is not answering",
+            UpdatePlan::StopReplaceStart => {
                 "would update: stop the service, replace the binary, start it again"
             }
-            Self::UpToDate => {
+            UpdatePlan::Restart => "would restart: reload the native store owner binding",
+            UpdatePlan::UpToDate => {
                 "up to date: the installed service is not older than the running binary"
             }
         }
     }
 }
 
-fn plan_update(binary_exists: bool, source: &Version, installed: Option<&Version>) -> UpdatePlan {
+fn plan_update(
+    binary_exists: bool,
+    source: &Version,
+    installed: Option<&Version>,
+    refresh_owner: bool,
+) -> UpdatePlan {
     if !binary_exists {
         return UpdatePlan::Seed;
     }
     match installed {
         None => UpdatePlan::ReplaceOffline,
         Some(installed) if source > installed => UpdatePlan::StopReplaceStart,
+        Some(_) if refresh_owner => UpdatePlan::Restart,
         Some(_) => UpdatePlan::UpToDate,
     }
 }
 
+/// The file a copy branch reads from: `--from` if given, else the running
+/// binary, resolved only at the moment of the copy.
 fn source_path(explicit: &Option<PathBuf>) -> Result<PathBuf, CommandError> {
     match explicit {
         Some(path) => Ok(path.clone()),
@@ -72,6 +90,9 @@ fn source_path(explicit: &Option<PathBuf>) -> Result<PathBuf, CommandError> {
 
 pub async fn update(ctx: UpdateCommand) -> Result<(), CommandError> {
     tracing::info!("Checking for updates...");
+    // `--from` is validated eagerly; the running binary is resolved lazily,
+    // immediately before a copy, exactly as the pre-S5 code did — the
+    // up-to-date branch must never touch current_exe().
     let explicit_source = match ctx.from {
         Some(from) => {
             if !from.is_file() {
@@ -84,15 +105,19 @@ pub async fn update(ctx: UpdateCommand) -> Result<(), CommandError> {
         }
         None => None,
     };
-
     let service_data_dir = crate::utils::dirs::service_data_dir();
-    let service_binary =
-        service_data_dir.join(format!("{}{}", APP_NAME, std::env::consts::EXE_SUFFIX));
+    tracing::info!("Service data dir: {:?}", service_data_dir);
+    tracing::info!("Client version: {}", APP_VERSION);
+    let service_binary = crate::utils::dirs::service_binary_path();
     let binary_exists = service_binary.exists();
     let client_version =
         Version::parse(APP_VERSION).map_err(|error| CommandError::Other(error.into()))?;
+    // Only ask the running service for its version when there is a binary to
+    // compare against — the pre-S5 code did not probe in that case either.
     let installed = if binary_exists {
-        Client::service_default()
+        tracing::info!("Get server version...");
+        let client = shortcuts::Client::service_default();
+        client
             .status()
             .await
             .ok()
@@ -100,7 +125,16 @@ pub async fn update(ctx: UpdateCommand) -> Result<(), CommandError> {
     } else {
         None
     };
-    let plan = plan_update(binary_exists, &client_version, installed.as_ref());
+    #[cfg(unix)]
+    let refresh_owner = ctx.user.is_some();
+    #[cfg(not(unix))]
+    let refresh_owner = false;
+    let plan = plan_update(
+        binary_exists,
+        &client_version,
+        installed.as_ref(),
+        refresh_owner,
+    );
 
     if ctx.check {
         let source = source_path(&explicit_source)?;
@@ -119,9 +153,6 @@ pub async fn update(ctx: UpdateCommand) -> Result<(), CommandError> {
         return Ok(());
     }
 
-    if !service_data_dir.exists() {
-        tokio::fs::create_dir_all(&service_data_dir).await?;
-    }
     #[cfg(unix)]
     if let (Some(user), Some(data)) = (&ctx.user, &ctx.nyanpasu_data_dir) {
         crate::utils::native_store_owner::FsOwnerBindingStore::new(
@@ -132,23 +163,28 @@ pub async fn update(ctx: UpdateCommand) -> Result<(), CommandError> {
     }
     match plan {
         UpdatePlan::Seed => {
-            tracing::info!("Service binary not found; seeding it...");
+            tracing::info!("Service binary not found, copying from current binary directly...");
             tokio::fs::copy(source_path(&explicit_source)?, &service_binary).await?;
         }
         UpdatePlan::ReplaceOffline => {
-            tracing::info!("Service is offline; replacing its binary directly...");
+            tracing::info!("Server is stopped or not installed, replacing the binary directly...");
             tokio::fs::copy(source_path(&explicit_source)?, &service_binary).await?;
         }
         UpdatePlan::StopReplaceStart => {
+            tracing::info!("Client version is newer than server version, prepare updating...");
             tracing::info!("Stopping the service before updating...");
-            spawn_blocking(super::stop::stop).await??;
-            tracing::info!("Replacing the service binary...");
+            spawn_blocking(super::stop::stop).await??; // stop the service before updating
+            tracing::info!("Copying the binary...");
             tokio::fs::copy(source_path(&explicit_source)?, &service_binary).await?;
-            tracing::info!("Starting the updated service...");
+            tracing::info!("Service binary updated, starting the service...");
+            spawn_blocking(super::start::start).await??; // start the service after updating
+        }
+        UpdatePlan::Restart => {
+            spawn_blocking(super::stop::stop).await??;
             spawn_blocking(super::start::start).await??;
         }
         UpdatePlan::UpToDate => {
-            tracing::info!("Installed service is already up to date.");
+            tracing::info!("Client version is the same as server version, no need to update.");
         }
     }
     Ok(())
@@ -158,51 +194,84 @@ pub async fn update(ctx: UpdateCommand) -> Result<(), CommandError> {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
-    #[test]
-    fn owner_binding_arguments_must_be_paired() {
-        use clap::Parser;
-        #[derive(Parser)]
-        struct Cli {
-            #[command(flatten)]
-            update: UpdateCommand,
-        }
-        assert!(Cli::try_parse_from(["update"]).is_ok());
-        assert!(Cli::try_parse_from(["update", "--user", "desktop"]).is_err());
-        assert!(Cli::try_parse_from(["update", "--nyanpasu-data-dir", "/data"]).is_err());
-        assert!(
-            Cli::try_parse_from([
-                "update",
-                "--check",
-                "--user",
-                "desktop",
-                "--nyanpasu-data-dir",
-                "/data"
-            ])
-            .is_ok()
-        );
-    }
-
     fn version(raw: &str) -> Version {
         Version::parse(raw).unwrap()
     }
 
+    #[cfg(unix)]
     #[test]
-    fn update_plan_matches_the_reference_branches() {
+    fn owner_binding_arguments_must_be_supplied_together() {
+        use crate::cmds::Cli;
+        use clap::Parser;
+
+        for args in [
+            vec!["chimera-service", "update", "--user", "alice"],
+            vec!["chimera-service", "update", "--nyanpasu-data-dir", "data"],
+        ] {
+            let error = Cli::try_parse_from(args).err().unwrap();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::MissingRequiredArgument
+            );
+        }
+        for check in [false, true] {
+            let mut args = vec![
+                "chimera-service",
+                "update",
+                "--user",
+                "alice",
+                "--nyanpasu-data-dir",
+                "data",
+            ];
+            if check {
+                args.push("--check");
+            }
+            assert!(Cli::try_parse_from(args).is_ok());
+        }
+    }
+
+    #[test]
+    fn the_update_plan_reproduces_the_legacy_branches() {
         let source = version("1.4.5");
-        assert_eq!(plan_update(false, &source, None), UpdatePlan::Seed);
-        assert_eq!(plan_update(true, &source, None), UpdatePlan::ReplaceOffline);
+        assert_eq!(plan_update(false, &source, None, false), UpdatePlan::Seed);
         assert_eq!(
-            plan_update(true, &source, Some(&version("1.4.4"))),
+            plan_update(false, &source, Some(&version("1.4.5")), false),
+            UpdatePlan::Seed
+        );
+        assert_eq!(
+            plan_update(true, &source, None, false),
+            UpdatePlan::ReplaceOffline
+        );
+        assert_eq!(
+            plan_update(true, &source, Some(&version("1.4.4")), false),
             UpdatePlan::StopReplaceStart
         );
         assert_eq!(
-            plan_update(true, &source, Some(&version("1.4.5"))),
+            plan_update(true, &source, Some(&version("1.4.5")), false),
             UpdatePlan::UpToDate
         );
         assert_eq!(
-            plan_update(true, &source, Some(&version("1.5.0"))),
+            plan_update(true, &source, Some(&version("1.5.0")), false),
             UpdatePlan::UpToDate
         );
+    }
+
+    #[test]
+    fn updating_the_owner_restarts_a_current_binary_without_downgrading_it() {
+        let source = version("1.4.5");
+        assert_eq!(plan_update(false, &source, None, true), UpdatePlan::Seed);
+        assert_eq!(
+            plan_update(true, &source, None, true),
+            UpdatePlan::ReplaceOffline
+        );
+        assert_eq!(
+            plan_update(true, &source, Some(&version("1.4.4")), true),
+            UpdatePlan::StopReplaceStart
+        );
+        for installed in [version("1.4.5"), version("1.5.0")] {
+            let plan = plan_update(true, &source, Some(&installed), true);
+            assert_eq!(plan, UpdatePlan::Restart);
+            assert!(plan.summary().contains("would restart"));
+        }
     }
 }

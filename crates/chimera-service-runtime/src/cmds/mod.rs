@@ -14,6 +14,8 @@ mod server;
 mod start;
 
 mod stop;
+#[cfg(all(test, not(target_os = "macos")))]
+mod test_support;
 
 pub use server::SHUTDOWN_TOKEN as SERVER_SHUTDOWN_TOKEN;
 

@@ -9,6 +9,7 @@ pub mod os;
 pub mod dirs;
 #[cfg(unix)]
 pub mod native_store_owner;
+pub mod service;
 
 /// Register a panic hook to log the panic message and location, then exit the process.
 pub fn register_panic_hook() {
