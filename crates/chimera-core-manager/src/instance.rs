@@ -617,7 +617,7 @@ impl InstanceBuilder {
         self
     }
 
-    pub(crate) fn stop_strategy(mut self, strategy: Arc<AtomicStopStrategy>) -> Self {
+    pub fn stop_strategy(mut self, strategy: Arc<AtomicStopStrategy>) -> Self {
         self.stop_strategy = Some(strategy);
         self
     }

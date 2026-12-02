@@ -4,6 +4,18 @@ version = "1.2.0"
 edition.workspace = true
 license.workspace = true
 
+[[bin]]
+doc = false
+name = "chimera-fake-core"
+path = "tests/helpers/fake_core.rs"
+required-features = ["test-hooks"]
+
+[[bin]]
+doc = false
+name = "chimera-manager-host"
+path = "tests/helpers/manager_host.rs"
+required-features = ["test-hooks"]
+
 [dependencies]
 backon = "1.6"
 chimera-core-metadata = { package = "chimera-service-core-metadata", path = "../chimera-core-metadata" }
@@ -38,4 +50,4 @@ test-hooks = []
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Security_Authorization"] }
+windows = { version = "0.62", features = ["Win32_Security_Authorization", "Win32_Storage_FileSystem"] }
