@@ -36,7 +36,7 @@ use crate::{
 };
 
 use publish::instance_core_state;
-use quarantine::{reject_quarantine, sweep_orphans};
+use quarantine::{quarantine_error, reject_quarantine, sweep_orphans};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DegradeReason {
@@ -371,7 +371,10 @@ impl CoreManager {
                 "log_max_files must be greater than zero".into(),
             ));
         }
-        let max_epoch = sweep_orphans(&store, &options).await?;
+        let (max_epoch, quarantine) = sweep_orphans(&store, &options).await?;
+        let mut ctrl = Ctrl::new(max_epoch);
+        ctrl.quarantine = quarantine;
+        let startup_quarantine = quarantine_error(&ctrl);
         dns_sync::reconcile_orphan_record(&store, dns.as_deref(), options.dns_timeout).await;
         let (status_tx, _) = watch::channel(CoreStatus::initial());
         let (log_tx, _) = broadcast::channel(LOG_CHANNEL_CAPACITY);
@@ -431,7 +434,7 @@ impl CoreManager {
                 stop_strategy,
             ))
         });
-        Ok(Self {
+        let manager = Self {
             inner: Arc::new(Inner {
                 options,
                 backend,
@@ -440,7 +443,7 @@ impl CoreManager {
                 controller_access,
                 native_store,
                 store,
-                ctrl: tokio::sync::Mutex::new(Ctrl::new(max_epoch)),
+                ctrl: tokio::sync::Mutex::new(ctrl),
                 status_tx,
                 log_tx,
                 version_cache: VersionCache::default(),
@@ -448,7 +451,11 @@ impl CoreManager {
                 log_sink: tokio::sync::Mutex::new(log_sink),
                 _runtime_lock: runtime_lock,
             }),
-        })
+        };
+        if let Some(error) = startup_quarantine {
+            manager.publish_terminal_error(&error);
+        }
+        Ok(manager)
     }
 
     pub fn subscribe(&self) -> watch::Receiver<CoreStatus> {
@@ -1083,6 +1090,173 @@ mod tests {
             !runtime_config.exists(),
             "stale runtime configuration should be swept"
         );
+        manager.shutdown().await.unwrap();
+    }
+
+    // Port the reference startup_recovery scenarios using actual files and
+    // a disposable child. The uncertain record must never authorize a signal.
+    #[tokio::test]
+    async fn unusable_startup_pid_records_are_preserved_and_not_rediscovered() {
+        for (epoch, bad) in [(7, "garbage"), (8, "version=999"), (0, "zero")] {
+            let temp = tempfile::tempdir().unwrap();
+            let runtime_dir = Utf8PathBuf::from_path_buf(temp.path().join("runtime")).unwrap();
+            std::fs::create_dir_all(&runtime_dir).unwrap();
+            let pid = runtime_dir.join(format!("core-{epoch}.pid"));
+            let config = runtime_dir.join(format!("config-{epoch}.yaml"));
+            let backup = runtime_dir.join(format!("config-{epoch}.yaml.backup-1"));
+            std::fs::write(&pid, bad).unwrap();
+            std::fs::write(&config, "stale").unwrap();
+            std::fs::write(&backup, "old").unwrap();
+            let options = ManagerOptions {
+                runtime_dir: Some(runtime_dir.clone()),
+                log_sink_enabled: false,
+                ..Default::default()
+            };
+            let manager = CoreManager::new(options.clone()).await.unwrap();
+            assert!(!pid.exists());
+            assert!(!config.exists());
+            assert!(!backup.exists());
+            let records = std::fs::read_dir(&runtime_dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|p| {
+                    p.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .contains(".pid.corrupt-")
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(records.len(), 1);
+            assert_eq!(std::fs::read_to_string(&records[0]).unwrap(), bad);
+            assert!(
+                manager
+                    .inner
+                    .store
+                    .artifact_epochs()
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            manager.shutdown().await.unwrap();
+            drop(manager);
+            let second = CoreManager::new(options).await.unwrap();
+            assert_eq!(std::fs::read_to_string(&records[0]).unwrap(), bad);
+            assert!(
+                second
+                    .inner
+                    .store
+                    .artifact_epochs()
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            second.shutdown().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_quarantine_is_observable_and_recovery_requires_identity_proof() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
+        let runtime = root.join("runtime");
+        std::fs::create_dir_all(&runtime).unwrap();
+        let config = runtime.join("config-7.yaml");
+        let pid_path = runtime.join("core-7.pid");
+        let backup = runtime.join("config-7.yaml.backup-1");
+        // The reference process helper publishes a real record. Launch only a
+        // disposable child, never a user core or a process selected by PID.
+        let hex =
+            |text: &str| -> String { text.bytes().map(|byte| format!("{byte:02x}")).collect() };
+        #[cfg(unix)]
+        let (program, args) = ("sleep", vec!["30"]);
+        #[cfg(windows)]
+        let (program, args) = (
+            "cmd.exe",
+            vec!["/D", "/S", "/C", "ping -n 30 127.0.0.1 >NUL"],
+        );
+        std::fs::write(&config, "stale").unwrap();
+        let (child, _events) = chimera_utils::process::Command::new(program)
+            .args(args)
+            .epoch_pid_file(chimera_utils::process::EpochPidFile::new(
+                chimera_utils::process::EpochPidFileSpec {
+                    pid_path: pid_path.as_std_path(),
+                    runtime_config: config.as_std_path(),
+                    epoch: 7,
+                },
+            ))
+            .spawn()
+            .await
+            .unwrap();
+        let raw = std::fs::read_to_string(&pid_path).unwrap();
+        let uncertain: String = raw
+            .lines()
+            .map(|line| {
+                if line.starts_with("executable=") {
+                    format!("executable={}\n", hex("unproven-core"))
+                } else {
+                    format!("{line}\n")
+                }
+            })
+            .collect();
+        std::fs::write(&pid_path, &uncertain).unwrap();
+        std::fs::write(&backup, "retained artifact").unwrap();
+        std::fs::write(runtime.join("config-8.yaml"), "stale").unwrap();
+        let manager = CoreManager::new(ManagerOptions {
+            runtime_dir: Some(runtime.clone()),
+            log_sink_enabled: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let first = manager.subscribe().borrow().clone();
+        let crate::CoreState::Stopped {
+            reason: Some(crate::StopReason::Error(reason)),
+        } = first.state
+        else {
+            panic!("first status lacks quarantine reason");
+        };
+        let spec = InstanceSpec {
+            core: CoreSpec {
+                kind: CoreKind::Mihomo,
+                binary_path: root.join("unused"),
+                version: None,
+                features: vec![],
+            },
+            config_path: root.join("unused.yaml"),
+            working_dir: root.clone(),
+            pid_file: None,
+            options: InstanceOptions::default(),
+        };
+        let error = manager.reconcile(spec, None).await.unwrap_err();
+        assert!(
+            matches!(&error, crate::Error::ManagerQuarantined { epoch, .. } if epoch.get() == 7)
+        );
+        assert_eq!(reason, error.to_string());
+        assert_eq!(std::fs::read_to_string(&pid_path).unwrap(), uncertain);
+        assert!(config.exists() && backup.exists());
+        assert!(!runtime.join("config-8.yaml").exists());
+        assert!(chimera_utils::process::recorded_process_is_alive(&raw).unwrap());
+        assert!(matches!(
+            manager.recover_quarantine().await,
+            Err(crate::Error::ManagerQuarantined { .. })
+        ));
+        assert!(pid_path.exists());
+        child.kill().await.unwrap();
+        child.wait().await.unwrap();
+        // The process handle may remove its own record when it exits; keep
+        // the exact recorded evidence so the reaper can prove the death.
+        std::fs::write(&pid_path, &uncertain).unwrap();
+        manager.recover_quarantine().await.unwrap();
+        assert!(matches!(
+            manager.status().state,
+            crate::CoreState::Stopped { reason: None }
+        ));
+        assert!(!pid_path.exists());
+        assert!(!config.exists() && !backup.exists());
+        let mut ctrl = manager.inner.ctrl.lock().await;
+        assert!(ctrl.quarantine.is_empty());
+        assert!(ctrl.epochs.next().get() > 8);
+        drop(ctrl);
         manager.shutdown().await.unwrap();
     }
 
