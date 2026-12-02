@@ -529,30 +529,11 @@ impl CoreManager {
 
     async fn start_prepared(&self, ctrl: &mut Ctrl, plan: EpochPlan) -> Result<(), Error> {
         let epoch = plan.revision.epoch;
-        if let Err(error) = self.dns_activate_for_plan(ctrl, &plan).await {
-            // No new runtime can consume the override. Try to restore the
-            // previous resolver; if that is uncertain, dns_restore keeps the
-            // durable ownership record for startup reconciliation.
-            if let Err(restore_error) = self.dns_restore(ctrl).await {
-                tracing::warn!("DNS restore after rejected launch failed: {restore_error}");
-            }
-            let _ = self.cleanup_epoch(epoch).await;
-            self.publish_terminal_error(&error);
-            return Err(error);
-        }
-        if let Err(error) = self.dns_deactivate_for_plan(ctrl, &plan).await {
-            let _ = self.cleanup_epoch(epoch).await;
-            self.publish_terminal_error(&error);
-            return Err(error);
-        }
         self.inner
             .publish(CoreState::Starting { epoch }, Some(&plan));
         let instance = match self.spawn_instance(&plan).await {
             Ok(instance) => instance,
             Err(error) => {
-                if let Err(restore_error) = self.dns_restore(ctrl).await {
-                    tracing::warn!("DNS restore after launch failure failed: {restore_error}");
-                }
                 let _ = self.cleanup_epoch(epoch).await;
                 self.publish_terminal_error(&error);
                 return Err(error);
@@ -565,11 +546,6 @@ impl CoreManager {
                 .await
             {
                 Ok(()) => {
-                    if let Err(restore_error) = self.dns_restore(ctrl).await {
-                        tracing::warn!(
-                            "DNS restore after readiness failure failed: {restore_error}"
-                        );
-                    }
                     let _ = self.cleanup_epoch(epoch).await;
                     self.publish_terminal_error(&readiness_error);
                     return Err(readiness_error);
@@ -621,7 +597,10 @@ impl CoreManager {
             ctrl.current = Some(active);
             return Err(Error::OwnerConflict { expected, actual });
         }
-        let before_cancel = Box::pin(async { self.dns_restore(&mut ctrl).await });
+        let before_cancel = Box::pin(async {
+            self.dns_restore(&mut ctrl).await;
+            Ok(())
+        });
         match active
             .instance
             .cancel_if_owner(expected.instance_id, pid, before_cancel)
@@ -649,7 +628,7 @@ impl CoreManager {
     async fn stop_locked(&self, ctrl: &mut Ctrl) -> Result<(), Error> {
         // Restore at the head of the stop transaction: resolution must never
         // point at a core that is being torn down.
-        self.dns_restore(ctrl).await?;
+        self.dns_restore(ctrl).await;
         let Some(active) = ctrl.current.take() else {
             return Err(Error::NotStarted);
         };
@@ -811,7 +790,7 @@ impl CoreManager {
         // between core stop and archive teardown.
         let mut ctrl = self.inner.ctrl.lock().await;
         // Same head restore as `stop`.
-        self.dns_restore(&mut ctrl).await?;
+        self.dns_restore(&mut ctrl).await;
         let result: Result<(), Error> = async {
             if let Some(active) = ctrl.current.take() {
                 let Active {
@@ -979,14 +958,14 @@ mod tests {
     use serde_yaml_ng::Mapping;
     use tokio::sync::watch;
 
-    struct FenceRuntimeInstance {
-        epoch: crate::Epoch,
-        spec: InstanceSpec,
-        controller: ResolvedController,
-        state: watch::Receiver<InstanceStatus>,
-        state_tx: watch::Sender<InstanceStatus>,
-        stop_calls: Arc<AtomicUsize>,
-        replacement_during_before_cancel: Option<(uuid::Uuid, u32)>,
+    pub(super) struct FenceRuntimeInstance {
+        pub(super) epoch: crate::Epoch,
+        pub(super) spec: InstanceSpec,
+        pub(super) controller: ResolvedController,
+        pub(super) state: watch::Receiver<InstanceStatus>,
+        pub(super) state_tx: watch::Sender<InstanceStatus>,
+        pub(super) stop_calls: Arc<AtomicUsize>,
+        pub(super) replacement_during_before_cancel: Option<(uuid::Uuid, u32)>,
     }
 
     impl RuntimeInstance for FenceRuntimeInstance {
