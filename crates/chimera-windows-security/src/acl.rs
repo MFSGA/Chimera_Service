@@ -160,6 +160,7 @@ fn generate_security_descriptor_internal<T: AsRef<str>>(
         )
         .context("failed to convert security descriptor to sddl string")?;
 
+        let _allocation = Owned::new(HLOCAL(sddl_string.0.cast()));
         sddl_string
             .to_string()
             .context("failed to convert sddl string to string")
@@ -310,12 +311,13 @@ pub fn get_current_user_sid_string() -> Result<String> {
         OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token_handle)
             .context("failed to open process token")?;
 
+        let token_handle = Owned::new(token_handle);
         let mut token_info_length = 0u32;
-        let _ = GetTokenInformation(token_handle, TokenUser, None, 0, &mut token_info_length);
+        let _ = GetTokenInformation(*token_handle, TokenUser, None, 0, &mut token_info_length);
 
         let mut token_user_buffer = vec![0u8; token_info_length as usize];
         GetTokenInformation(
-            token_handle,
+            *token_handle,
             TokenUser,
             Some(token_user_buffer.as_mut_ptr() as *mut _),
             token_info_length,
@@ -329,6 +331,7 @@ pub fn get_current_user_sid_string() -> Result<String> {
         let mut sid_string = PWSTR::default();
         ConvertSidToStringSidW(user_sid, &mut sid_string)
             .context("failed to convert sid to string")?;
+        let _allocation = Owned::new(HLOCAL(sid_string.0.cast()));
         sid_string
             .to_string()
             .context("failed to convert sid string to string")
@@ -400,7 +403,39 @@ mod tests {
         assert!(!current_user_sid.is_empty() && current_user_sid.starts_with("S-1-5-"));
         let result = create_default_pipe_security_descriptor().unwrap();
         assert!(!result.is_empty());
-        assert!(result.contains(current_user_sid.as_str()));
+        // Well-known SIDs are rendered as aliases in the SDDL string (e.g.
+        // SYSTEM, which GitHub Actions runners execute as, becomes "SY"), so
+        // assert against the parsed security descriptor instead of the string.
+        unsafe {
+            let user_sid = OwnedPSID::try_from_sid_str(&current_user_sid).unwrap();
+            let sddl = HSTRING::from(result.as_str());
+            let mut sd = PSECURITY_DESCRIPTOR::default();
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                PCWSTR(sddl.as_ptr()),
+                SDDL_REVISION_1,
+                &mut sd,
+                None,
+            )
+            .expect("generated SDDL should parse back");
+            let mut has_dacl = BOOL::default();
+            let mut dacl: *mut ACL = std::ptr::null_mut();
+            let mut dacl_defaulted = BOOL::default();
+            GetSecurityDescriptorDacl(sd, &mut has_dacl, &mut dacl, &mut dacl_defaulted)
+                .expect("failed to query the DACL");
+            assert!(has_dacl.as_bool() && !dacl.is_null());
+            let user_in_dacl = (0..(*dacl).AceCount).any(|index| {
+                let mut ace: *mut c_void = std::ptr::null_mut();
+                GetAce(dacl, u32::from(index), &mut ace).expect("failed to get ACE");
+                let ace = &*(ace as *const ACCESS_ALLOWED_ACE);
+                let ace_sid = PSID(&raw const ace.SidStart as *mut c_void);
+                EqualSid(ace_sid, user_sid.0).is_ok()
+            });
+            let _ = Owned::new(HLOCAL(sd.0));
+            assert!(
+                user_in_dacl,
+                "the DACL should grant access to the current user"
+            );
+        }
         println!("Default pipe SDDL: {result}");
     }
 }

@@ -535,8 +535,10 @@ dependencies = [
  "chimera-clash-api",
  "chimera-service-core-metadata",
  "chimera-utils",
+ "chimera-windows-security",
  "chrono",
  "enumset",
+ "futures-util",
  "libc",
  "parking_lot",
  "schemars",
@@ -565,6 +567,7 @@ dependencies = [
  "bytes",
  "chimera-logging",
  "chimera-service-core-metadata",
+ "chimera-windows-security",
  "chimera_utils",
  "derive_builder",
  "futures-util",
@@ -641,6 +644,7 @@ dependencies = [
  "chimera-ipc",
  "chimera-logging",
  "chimera-utils",
+ "chimera-windows-security",
  "chimera_utils",
  "chrono",
  "clap",
@@ -724,6 +728,15 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-attributes",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "chimera-windows-security"
+version = "0.1.5"
+dependencies = [
+ "anyhow",
+ "tokio",
  "windows 0.62.2",
 ]
 

@@ -1,7 +1,7 @@
 use interprocess::local_socket::{GenericFilePath, Name, ToFsName};
 
 #[cfg(windows)]
-pub mod acl;
+pub use chimera_windows_security::acl;
 pub mod os;
 
 #[inline]

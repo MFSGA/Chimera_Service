@@ -11,6 +11,7 @@ members = [
     "crates/chimera-clash-api",
     "crates/chimera-core-manager",
     "crates/chimera-logging",
+    "crates/chimera-windows-security",
 ]
 
 [workspace.package]

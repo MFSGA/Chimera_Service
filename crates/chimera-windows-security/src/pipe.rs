@@ -27,9 +27,8 @@ impl PipeSecurity {
             .iter()
             .map(|sid| (*sid, FILE_GENERIC_READ.0 | FILE_GENERIC_WRITE.0))
             .collect();
-        let descriptor = chimera_ipc::utils::acl::generate_security_descriptor_with_permissions(
-            &entries, None, None,
-        )?;
+        let descriptor =
+            crate::acl::generate_security_descriptor_with_permissions(&entries, None, None)?;
         let dacl = descriptor.split_once("D:").expect("generated DACL").1;
         Ok(Self {
             sddl: format!("D:P{}", dacl.replace(";;GA;", ";;FA;")),
@@ -212,7 +211,7 @@ mod tests {
     #[tokio::test]
     async fn sets_permissions_and_rejects_wrong_pid() {
         let path = name("host");
-        let user = chimera_ipc::utils::acl::get_current_user_sid_string().unwrap();
+        let user = crate::acl::get_current_user_sid_string().unwrap();
         let policy = PipeSecurity::new(&[&user]).unwrap();
         {
             let server = ServerOptions::new()
@@ -258,7 +257,7 @@ mod tests {
     #[tokio::test]
     async fn verifies_native_creation_and_denies_unlisted_user() {
         let path = name("native");
-        let user = chimera_ipc::utils::acl::get_current_user_sid_string().unwrap();
+        let user = crate::acl::get_current_user_sid_string().unwrap();
         let policy = PipeSecurity::new(&[&user]).unwrap();
         let descriptor = unsafe { Descriptor::parse(policy.sddl()).unwrap() };
         let attributes = SECURITY_ATTRIBUTES {

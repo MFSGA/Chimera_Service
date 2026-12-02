@@ -1,6 +1,5 @@
 #[cfg(windows)]
-#[path = "pipe_security.rs"]
-mod pipe_security;
+use chimera_windows_security::pipe::PipeSecurity;
 
 use chimera_core_manager::{ControllerAccess, ControllerAuthorization, Host};
 
@@ -166,14 +165,14 @@ mod tests {
 
 #[cfg(windows)]
 pub struct WindowsControllerAccess {
-    security: pipe_security::PipeSecurity,
+    security: PipeSecurity,
 }
 
 #[cfg(windows)]
 impl WindowsControllerAccess {
     pub fn new(sids: &[&str]) -> anyhow::Result<Self> {
         Ok(Self {
-            security: pipe_security::PipeSecurity::new(sids)?,
+            security: PipeSecurity::new(sids)?,
         })
     }
 }
@@ -213,7 +212,7 @@ mod windows_tests {
         let (directory, access) = super::super::controller_access_for_host(&[&user]).unwrap();
         assert!(directory.is_none());
         assert!(access.supports_local_ipc());
-        let expected = pipe_security::PipeSecurity::new(&[&user]).unwrap();
+        let expected = PipeSecurity::new(&[&user]).unwrap();
         assert_eq!(access.pipe_security_descriptor(), Some(expected.sddl()));
         assert!(super::super::controller_access_for_host(&["not-a-sid"]).is_err());
         access
