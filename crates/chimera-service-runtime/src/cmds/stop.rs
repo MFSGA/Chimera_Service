@@ -39,7 +39,7 @@ pub fn stop() -> Result<(), CommandError> {
                         tracing::error!("service stop timed out: {:?}, trying to kill it", e);
                         let mut sys = sysinfo::System::new_all();
                         sys.refresh_all();
-                        let pkg_name = env!("CARGO_PKG_NAME");
+                        let pkg_name = crate::consts::APP_NAME;
                         let current_pid = std::process::id();
                         tracing::info!("Try to find `{pkg_name}`...");
                         for (pid, process) in sys.processes() {

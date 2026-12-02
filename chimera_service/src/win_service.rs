@@ -13,7 +13,7 @@ use windows_service::{
     service_dispatcher,
 };
 
-use crate::consts::SERVICE_LABEL;
+use chimera_service::consts::SERVICE_LABEL;
 
 const SERVICE_TYPE: ServiceType = ServiceType::OWN_PROCESS;
 
@@ -110,7 +110,7 @@ pub fn run_service(_arguments: Vec<OsString>) -> windows_service::Result<()> {
 
     let guard = ServiceHandleGuard(status_handle);
     let handle = std::thread::spawn(move || {
-        block_on(crate::handler());
+        block_on(chimera_service::handler());
     });
 
     // Wait for shutdown signal
@@ -120,7 +120,7 @@ pub fn run_service(_arguments: Vec<OsString>) -> windows_service::Result<()> {
     report_stop_pending(&status_handle, checkpoint)?;
 
     // Complete core/DNS shutdown before claiming the service is stopped.
-    if let Some(token) = crate::cmds::SERVER_SHUTDOWN_TOKEN.get() {
+    if let Some(token) = chimera_service::server_shutdown_token() {
         tracing::info!("Cancelling server shutdown token");
         token.cancel();
     }

@@ -25,6 +25,7 @@ pub use server::SHUTDOWN_TOKEN as SERVER_SHUTDOWN_TOKEN;
 /// It is useful for testing and debugging service rpc calls.
 #[derive(Parser)]
 #[command(
+    name = crate::consts::APP_NAME,
     version,
     author,
     about,

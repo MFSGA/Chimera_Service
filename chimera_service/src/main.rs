@@ -1,58 +1,14 @@
-// #![feature(error_generic_member_access)]
-// #![feature(exit_status_error)]
-
-mod cmds;
-mod utils;
-
-pub mod consts;
-
-mod logging;
-
-mod server;
-
 #[cfg(windows)]
 mod win_service;
 
-use std::future::Future;
-
+use chimera_service::{
+    consts::ExitCode,
+    handler,
+    utils::{os::register_ctrlc_handler, register_panic_hook},
+};
 use chimera_utils::runtime::block_on;
-use consts::ExitCode;
+use std::future::Future;
 use tokio::sync::mpsc::Receiver;
-use tracing::error;
-
-use utils::{os::register_ctrlc_handler, register_panic_hook};
-
-pub async fn handler() -> ExitCode {
-    crate::utils::deadlock_detection();
-    let result = cmds::process().await;
-    match result {
-        Ok(_) => ExitCode::Normal,
-        Err(cmds::CommandError::PermissionDenied) => {
-            eprintln!("Permission denied, please run as administrator or root");
-            ExitCode::PermissionDenied
-        }
-        Err(cmds::CommandError::ServiceNotInstalled) => {
-            eprintln!("Service not installed");
-            ExitCode::ServiceNotInstalled
-        }
-        Err(cmds::CommandError::ServiceAlreadyInstalled) => {
-            eprintln!("Service already installed");
-            ExitCode::ServiceAlreadyInstalled
-        }
-        Err(cmds::CommandError::ServiceAlreadyStopped) => {
-            eprintln!("Service already stopped");
-            ExitCode::ServiceAlreadyStopped
-        }
-        Err(cmds::CommandError::ServiceAlreadyRunning) => {
-            eprintln!("Service already running");
-            ExitCode::ServiceAlreadyRunning
-        }
-        Err(e) => {
-            error!("Error: {:#?}", e);
-            ExitCode::Other
-        }
-    }
-}
 
 fn main() -> ExitCode {
     #[cfg(windows)]
@@ -67,7 +23,7 @@ fn main() -> ExitCode {
     }
 
     #[cfg(feature = "dev")]
-    logging::init(true, false).unwrap();
+    chimera_service::init_dev_logging().unwrap();
     let mut rx = register_ctrlc_handler();
     register_panic_hook();
     #[cfg(windows)]
@@ -80,8 +36,7 @@ fn main() -> ExitCode {
     }
 
     block_on(run_until_signal(&mut rx, handler(), || {
-        crate::cmds::SERVER_SHUTDOWN_TOKEN
-            .get()
+        chimera_service::server_shutdown_token()
             .map(|token| token.cancel())
             .is_some()
     }))
@@ -126,6 +81,19 @@ mod tests {
     use tokio::sync::{Notify, mpsc};
 
     use super::*;
+
+    #[test]
+    fn library_and_executable_keep_the_installed_service_identity() {
+        assert_eq!(chimera_service::consts::APP_NAME, env!("CARGO_PKG_NAME"));
+        assert_eq!(
+            chimera_service::consts::APP_VERSION,
+            env!("CARGO_PKG_VERSION")
+        );
+        assert_eq!(
+            chimera_service::consts::SERVICE_LABEL,
+            "moe.elaina.chimera-service"
+        );
+    }
 
     /// A server that, once its token is cancelled, stops its core after
     /// `release` is notified.

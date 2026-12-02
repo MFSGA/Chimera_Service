@@ -634,6 +634,32 @@ dependencies = [
 name = "chimera-service"
 version = "1.12.0"
 dependencies = [
+ "chimera-service-runtime",
+ "chimera-utils",
+ "chimera_utils",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "windows-service",
+]
+
+[[package]]
+name = "chimera-service-core-metadata"
+version = "1.2.0"
+dependencies = [
+ "constcat",
+ "enumset",
+ "schemars",
+ "semver",
+ "serde",
+ "serde_json",
+ "specta",
+]
+
+[[package]]
+name = "chimera-service-runtime"
+version = "1.12.0"
+dependencies = [
  "ansi-str",
  "anyhow",
  "axum",
@@ -643,7 +669,6 @@ dependencies = [
  "chimera-core-manager",
  "chimera-ipc",
  "chimera-logging",
- "chimera-utils",
  "chimera-windows-security",
  "chimera_utils",
  "chrono",
@@ -682,20 +707,6 @@ dependencies = [
  "tracing-subscriber",
  "whoami",
  "windows 0.62.2",
- "windows-service",
-]
-
-[[package]]
-name = "chimera-service-core-metadata"
-version = "1.2.0"
-dependencies = [
- "constcat",
- "enumset",
- "schemars",
- "semver",
- "serde",
- "serde_json",
- "specta",
 ]
 
 [[package]]

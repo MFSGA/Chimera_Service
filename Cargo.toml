@@ -4,6 +4,7 @@ members = [
     "crates/chimera-serde",
     "crates/chimera-serde-derive",
     "chimera_service",
+    "crates/chimera-service-runtime",
     "chimera_ipc",
     "crates/clash-api",
     "crates/chimera-utils",
