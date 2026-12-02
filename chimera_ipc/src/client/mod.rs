@@ -32,6 +32,8 @@ pub enum ClientError<'a> {
     },
     #[error("An error occurred: {0}")]
     ParseFailed(#[from] simd_json::Error),
+    #[error("IPC request `{operation}` succeeded but carried no data")]
+    EmptyData { operation: &'static str },
     #[error("IPC WebSocket `{operation}` failed: {source}")]
     WebSocket {
         operation: &'static str,
