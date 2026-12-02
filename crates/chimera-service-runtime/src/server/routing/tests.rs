@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use axum::{
     body::{Body, to_bytes},
@@ -13,9 +13,13 @@ use chimera_core_manager::LocalIpcPolicy;
 use chimera_ipc::api::{
     ResponseCode,
     contract::{Status as StatusOp, *},
-    core::stop::{CORE_STOP_ENDPOINT, CoreStopRes},
+    core::{
+        check::{CoreCheckReq, CoreCheckRes},
+        stop::{CORE_STOP_ENDPOINT, CoreStopRes},
+    },
     status::{CoreState, CoreStateDetail, STATUS_ENDPOINT, StatusRes},
 };
+use chimera_utils::core::{ClashCoreType, CoreType};
 use serde::de::DeserializeOwned;
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -56,6 +60,7 @@ impl TestEnv {
         });
         let transparent_proxy = TransparentProxy::new(core_manager.clone());
         let state = AppState {
+            logger: crate::server::Logger::new(),
             core_manager,
             hub: EventHub::new(),
             runtime,
@@ -429,4 +434,254 @@ async fn status_projects_the_new_fields_from_the_manager_snapshot() {
         body.core_infos.detail,
         Some(CoreStateDetail::Stopped { reason: None })
     );
+}
+
+/// A JSON POST through the production router.
+async fn post_json<T: serde::Serialize>(state: AppState, path: &str, payload: &T) -> Response {
+    create_router(state)
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(path)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(payload).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+/// An unresolvable config path is answered in the envelope, not by a panic the
+/// catch layer has to convert — and with the kind that says which of the two
+/// paths in the request was the bad one.
+
+/// Daemon shutdown used to call the manager directly, which left the v2
+/// control plane wide open: a submit that landed a moment later was admitted
+/// and ran a core transaction after the daemon had already stopped its core.
+#[tokio::test]
+async fn shutdown_closes_the_v2_control_plane_to_new_work() {
+    use chimera_ipc::api::core::v2::{
+        CORE_V2_SUBMIT_ENDPOINT, CoreCommandInfo, CoreSubmitReq, CoreSubmitRes,
+    };
+    let env = TestEnv::new().await;
+    env.state.core_manager.shutdown().await;
+
+    let response = post_json(
+        env.state.clone(),
+        CORE_V2_SUBMIT_ENDPOINT,
+        &CoreSubmitReq {
+            operation_id: Cow::Borrowed("0011223344556677-8899aabb-ccddeeff"),
+            command: CoreCommandInfo::Stop,
+        },
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let envelope: CoreSubmitRes<'static> = body_of(response).await;
+    assert_eq!(envelope.code, ResponseCode::OtherError);
+    assert_eq!(envelope.error_kind.as_deref(), Some("shutting_down"));
+    assert_eq!(envelope.retryable, Some(false));
+}
+
+/// An unresolvable config path is answered in the envelope, not by a panic the
+/// catch layer has to convert — and with the kind that says which of the two
+/// paths in the request was the bad one.
+#[tokio::test]
+async fn checking_an_unresolvable_config_answers_in_the_envelope() {
+    let env = TestEnv::new().await;
+    let core_type = CoreType::Clash(ClashCoreType::Mihomo);
+    let missing = env.state.runtime.nyanpasu_data_dir.join("nope.yaml");
+
+    let response = post_json(
+        env.state.clone(),
+        CoreCheck::PATH,
+        &CoreCheckReq {
+            core_type: Cow::Borrowed(&core_type),
+            config_file: Cow::Borrowed(&missing),
+        },
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let envelope: CoreCheckRes<'static> = body_of(response).await;
+    assert_eq!(envelope.code, ResponseCode::OtherError);
+    assert_eq!(envelope.error_kind.as_deref(), Some("config_not_found"));
+    assert!(
+        envelope.msg.contains("nope.yaml"),
+        "the failure must name the path: {}",
+        envelope.msg
+    );
+}
+
+/// The mirror image of the fixture above: the config resolves and the binary
+/// does not. Both failures reach the client through the same envelope, and the
+/// kind is what tells them apart without parsing the message.
+#[tokio::test]
+async fn applying_without_a_core_binary_reports_binary_not_found() {
+    use chimera_ipc::api::core::v2::{
+        CORE_V2_SUBMIT_ENDPOINT, CoreCommandInfo, CoreSubmitReq, CoreSubmitRes,
+    };
+    let env = TestEnv::new().await;
+    let core_type = CoreType::Clash(ClashCoreType::Mihomo);
+    let data_dir = &env.state.runtime.nyanpasu_data_dir;
+    std::fs::create_dir_all(data_dir).unwrap();
+    let id = "1021324354657687-98a9bacb-dcedfe0f";
+
+    let response = post_json(
+        env.state.clone(),
+        CORE_V2_SUBMIT_ENDPOINT,
+        &CoreSubmitReq {
+            operation_id: Cow::Borrowed(id),
+            command: CoreCommandInfo::Reconcile {
+                local_ipc: None,
+                core_type: Cow::Borrowed(&core_type),
+                config: Cow::Borrowed("mixed-port: 7890\n"),
+                expected_digest: None,
+                expected_applied: None,
+            },
+        },
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let envelope: CoreSubmitRes<'static> = body_of(response).await;
+    assert_eq!(envelope.code, ResponseCode::OtherError);
+    assert_eq!(
+        envelope.error_kind.as_deref(),
+        Some("binary_not_found"),
+        "{}",
+        envelope.msg
+    );
+    assert!(
+        envelope.msg.contains(core_type.get_executable_name()),
+        "the failure must name the binary: {}",
+        envelope.msg
+    );
+}
+
+/// A malformed id and an unknown id both come back as error envelopes, and
+/// the unknown one points the caller at the recovery contract (status + CAS).
+#[tokio::test]
+async fn v2_operation_rejects_malformed_and_unknown_ids() {
+    use chimera_ipc::api::core::v2::{
+        CORE_V2_OPERATION_ENDPOINT, CoreOperationReq, CoreOperationRes,
+    };
+    let env = TestEnv::new().await;
+    let response = post_json(
+        env.state.clone(),
+        CORE_V2_OPERATION_ENDPOINT,
+        &CoreOperationReq {
+            operation_id: Cow::Borrowed("not-hex"),
+            wait_ms: None,
+        },
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let envelope: CoreOperationRes<'static> = body_of(response).await;
+    assert!(envelope.msg.contains("malformed operation id"));
+
+    let response = post_json(
+        env.state.clone(),
+        CORE_V2_OPERATION_ENDPOINT,
+        &CoreOperationReq {
+            operation_id: Cow::Borrowed("ffeeddccbbaa9988-77665544-33221100"),
+            wait_ms: None,
+        },
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let envelope: CoreOperationRes<'static> = body_of(response).await;
+    assert!(envelope.msg.contains("unknown operation"));
+}
+
+/// `/v2/core/status` serves the canonical projection without touching the
+/// runtime.
+#[tokio::test]
+async fn v2_status_serves_the_canonical_projection() {
+    use chimera_ipc::api::core::v2::CORE_V2_STATUS_ENDPOINT;
+    let env = TestEnv::new().await;
+    let response = create_router(env.state.clone())
+        .oneshot(
+            Request::builder()
+                .uri(CORE_V2_STATUS_ENDPOINT)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let envelope: chimera_ipc::api::R<'static, chimera_ipc::api::status::CoreInfos> =
+        body_of(response).await;
+    assert_eq!(envelope.code, ResponseCode::Ok);
+    let infos = envelope.data.expect("status always has a body");
+    assert!(matches!(infos.state, CoreState::Stopped(_)));
+    assert!(infos.r#type.is_none(), "no core was ever requested");
+}
+
+#[tokio::test]
+async fn api_connection_is_unavailable_when_no_process_is_running() {
+    use chimera_ipc::api::core::v2::{CORE_V2_API_CONNECTION_ENDPOINT, CoreApiConnection};
+    let env = TestEnv::new().await;
+    let response = create_router(env.state.clone())
+        .oneshot(
+            Request::builder()
+                .uri(CORE_V2_API_CONNECTION_ENDPOINT)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let envelope: chimera_ipc::api::R<'static, Option<CoreApiConnection>> = body_of(response).await;
+    assert_eq!(envelope.code, ResponseCode::Ok);
+    assert!(envelope.data.flatten().is_none());
+}
+
+#[tokio::test]
+async fn effective_config_contract_returns_no_snapshot_when_stopped() {
+    use chimera_ipc::api::contract::CoreV2EffectiveConfig;
+    let env = TestEnv::new().await;
+    let response = create_router(env.state)
+        .oneshot(
+            Request::builder()
+                .method(CoreV2EffectiveConfig::METHOD)
+                .uri(CoreV2EffectiveConfig::PATH)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let envelope: chimera_ipc::api::R<
+        'static,
+        Option<chimera_ipc::api::core::v2::CoreEffectiveConfig>,
+    > = body_of(response).await;
+    assert_eq!(envelope.code, ResponseCode::Ok);
+    assert!(envelope.data.flatten().is_none());
+}
+
+#[tokio::test]
+async fn legacy_log_routes_use_only_the_injected_logger() {
+    use chimera_ipc::api::log::LogsRes;
+    use std::io::Write;
+    let first = TestEnv::new().await;
+    let second = TestEnv::new().await;
+    first.state.logger.clone().write_all(b"first").unwrap();
+    second.state.logger.clone().write_all(b"second").unwrap();
+    let fetch = |state: AppState, path: &'static str| async move {
+        let response = create_router(state)
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let envelope: LogsRes<'static> = body_of(response).await;
+        envelope.data.unwrap().logs
+    };
+    assert_eq!(
+        fetch(first.state.clone(), LogsInspect::PATH).await,
+        vec!["first"]
+    );
+    assert_eq!(
+        fetch(first.state.clone(), LogsRetrieve::PATH).await,
+        vec!["first"]
+    );
+    assert!(fetch(first.state, LogsInspect::PATH).await.is_empty());
+    assert_eq!(fetch(second.state, LogsInspect::PATH).await, vec!["second"]);
 }

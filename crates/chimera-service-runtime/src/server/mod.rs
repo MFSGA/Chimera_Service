@@ -90,7 +90,8 @@ pub async fn run(
     // Preserve Chimera's service tracing event while the manager owns status
     // and core-log events through the reference EventHub.
     let log_hub = hub.clone();
-    Logger::global().set_subscriber(Box::new(move |logging| {
+    let logger = Logger::global().clone();
+    logger.set_subscriber(Box::new(move |logging| {
         log_hub.send(WsEvent::new_log(TraceLog {
             timestamp: logging.timestamp,
             level: logging.level,
@@ -117,6 +118,7 @@ pub async fn run(
     )
     .await?;
     let state = AppState {
+        logger,
         logs: logs.clone(),
         core_manager: core_manager.clone(),
         hub,

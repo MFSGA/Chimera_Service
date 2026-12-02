@@ -24,6 +24,7 @@ pub struct AppState {
     pub hub: EventHub,
     pub runtime: Arc<RuntimeInfos>,
     pub transparent_proxy: TransparentProxy,
+    pub logger: super::Logger<'static>,
     pub logs: chimera_logging::LogsClient,
 }
 

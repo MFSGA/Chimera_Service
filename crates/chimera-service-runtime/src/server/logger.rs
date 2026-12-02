@@ -8,6 +8,8 @@ use indexmap::IndexMap;
 use parking_lot::Mutex;
 use tracing_subscriber::fmt::MakeWriter;
 
+const LOG_BUFFER_CAPACITY: usize = 100;
+
 pub type LoggerSubscriber = Box<dyn Fn(TracingLogging) + Send + Sync + 'static>;
 
 pub struct Logger<'n> {
@@ -33,12 +35,16 @@ impl Clone for Logger<'_> {
 }
 
 impl<'n> Logger<'n> {
+    pub fn new() -> Self {
+        Self {
+            buffer: Arc::new(Mutex::new(BoundedVecDeque::new(LOG_BUFFER_CAPACITY))),
+            subscriber: Arc::new(OnceLock::new()),
+        }
+    }
+
     pub fn global() -> &'static Logger<'static> {
         static INSTANCE: OnceLock<Logger> = OnceLock::new();
-        INSTANCE.get_or_init(|| Logger {
-            buffer: Arc::new(Mutex::new(BoundedVecDeque::new(100))),
-            subscriber: Arc::new(OnceLock::new()),
-        })
+        INSTANCE.get_or_init(Logger::new)
     }
 
     pub fn set_subscriber(
@@ -63,16 +69,21 @@ impl<'n> Logger<'n> {
     }
 }
 
+impl Default for Logger<'_> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl std::io::Write for Logger<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let mut buffer = self.buffer.lock();
         let msg = String::from_utf8_lossy(buf);
         if let Some(subscriber) = self.subscriber.get()
             && let Ok(logging) = serde_json::from_str::<TracingLogging>(&msg)
         {
             subscriber(logging);
         }
-        buffer.push_back(Cow::Owned(msg.into_owned()));
+        self.buffer.lock().push_back(Cow::Owned(msg.into_owned()));
         Ok(buf.len())
     }
 
