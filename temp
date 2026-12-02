@@ -1,23 +1,70 @@
 
-## [1.12.0] - 2026-11-19 11:47:59
+## [1.13.0] - 2026-12-02 19:28:20
+
+
+### ⚡ Performance Improvements
+
+- **core-manager:** Port reference mapping diff without root clones by @MFSGA 
+
+
+### ✅ Testing
+
+- **core-manager:** Port reference real core and native store suites by @MFSGA 
+
+- **core-manager:** Port reference config transaction and control plane suites by @MFSGA 
+
+- **core-manager:** Port reference real-process lifecycle integration suites by @MFSGA 
 
 
 ### ✨ Features
 
-- **network:** Add Linux transparent proxy capture by @MFSGA  in [#117](https://github.com/MFSGA/Chimera_Service/pull/117)
+- **core-manager:** Port reference Meow TUN patch classification and readback by @MFSGA 
+
+- **core-manager:** Adopt reference startup orphan quarantine by @MFSGA 
+
+- **ipc:** Expose reference service log directory status by @MFSGA 
+
+- **logging:** Adopt ref bounded file log sessions and service IPC by @MFSGA 
+
+- **process:** Port reference orphan reap errors and bounded record IO by @MFSGA 
+
+- **service:** Port reference native store ownership and controller access by @MFSGA 
+
+- **service:** Port reference request middleware and contract routing by @MFSGA 
 
 
 ### 🐛 Bug Fixes
 
-- **dns:** Verify macOS resolver activation by @MFSGA 
+- **ci:** Quote named pipe retry test command by @MFSGA 
 
-- **service:** Fence runtime recovery and stop by owner by @MFSGA 
+- **logging:** Port reference log filesystem retry and safe degradation by @MFSGA 
+
+- **process:** Tolerate epoch record disappearance during read by @MFSGA 
+
+
+### 🔨 Refactor
+
+- **dns:** Adopt reference best-effort lifecycle convergence by @MFSGA 
+
+- **io:** Align filesystem failure policy with ref by @MFSGA 
+
+- **ipc:** Adopt reference reqwest transport and local socket roundtrips by @MFSGA 
+
+- **ipc:** Adopt reference shared operation contract by @MFSGA 
+
+- **service:** Adopt reference system service lifecycle commands by @MFSGA 
+
+- **service:** Align reference shutdown and injected logger by @MFSGA 
+
+- **service:** Adopt reference runtime library and thin executable by @MFSGA 
+
+- **windows:** Extract reference security crate and controller ACL tests by @MFSGA 
 
 -----------------
 
 
 
-**Full Changelog**: https://github.com/MFSGA/Chimera_Service/compare/v1.11.2...v1.12.0
+**Full Changelog**: https://github.com/MFSGA/Chimera_Service/compare/v1.12.0...v1.13.0
 
 
 
