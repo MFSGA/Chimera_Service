@@ -5,7 +5,7 @@ use axum::{Json, Router, extract::State, http::StatusCode};
 
 use chimera_ipc::api::{
     RBuilder,
-    status::{RuntimeInfos, StatusRes, StatusResBody},
+    status::{LogPathsInfo, RuntimeInfos, StatusRes, StatusResBody},
 };
 
 use super::AppState;
@@ -22,6 +22,10 @@ pub async fn status(State(state): State<AppState>) -> (StatusCode, Json<StatusRe
         version: Cow::Borrowed(crate::consts::APP_VERSION),
         log_query_version: Some(chimera_ipc::api::log::LOG_QUERY_VERSION),
         core_infos: status,
+        logs: Some(LogPathsInfo {
+            service_dir: crate::utils::dirs::service_logs_dir(),
+            core_dir: state.core_manager.core_log_dir(),
+        }),
         runtime_infos: RuntimeInfos {
             service_data_dir: Cow::Owned(runtime_infos.service_data_dir.clone()),
             service_config_dir: Cow::Owned(runtime_infos.service_config_dir.clone()),

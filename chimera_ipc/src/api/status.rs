@@ -101,6 +101,31 @@ pub struct CoreInfos {
     pub detail: Option<CoreStateDetail>,
 }
 
+/// Where this service writes logs.
+///
+/// These are the service's own facts, not an echo of what the caller passed at
+/// start-up, which is why they are here and not in [`RuntimeInfos`].
+///
+/// **These are locations, not a grant.** The paths may be restricted to the
+/// service account and local administrators, so an ordinary caller
+/// may not be able to read them — surface the path
+/// for a support request rather than building a tail on it. Live core output is
+/// on the event stream. The service's own files are queried through the bounded
+/// `/v1/logs/*` session RPCs when `log_query_version` is present; directory
+/// permissions remain unchanged; legacy event subscribers remain supported.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct LogPathsInfo {
+    /// The service's own logs: JSON lines from `tracing-appender`, rotated
+    /// daily, seven files kept.
+    pub service_dir: PathBuf,
+    /// The core log archive: one rolling JSONL stream, rotated by size and
+    /// retained by count. Absent when the manager's sink is switched off, in
+    /// which case no such directory exists at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_dir: Option<PathBuf>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct RuntimeInfos<'a> {
@@ -119,6 +144,8 @@ pub struct StatusResBody<'a> {
     pub version: Cow<'a, str>,
     pub core_infos: CoreInfos,
     pub runtime_infos: RuntimeInfos<'a>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logs: Option<LogPathsInfo>,
 }
 
 pub type StatusRes<'a> = R<'a, StatusResBody<'a>>;

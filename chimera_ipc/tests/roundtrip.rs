@@ -273,6 +273,7 @@ type SharedCapture = Arc<Mutex<Option<CapturedRequest>>>;
 
 fn test_status_body() -> StatusResBody<'static> {
     StatusResBody {
+        logs: None,
         log_query_version: None,
         version: Cow::Borrowed(TEST_VERSION),
         core_infos: CoreInfos {
@@ -952,4 +953,26 @@ async fn absent_legacy_route_preserves_http_404_and_does_not_follow_redirects() 
     assert_eq!(followed.load(Ordering::SeqCst), 0);
     let _ = shutdown.send(());
     cleanup(&name);
+}
+
+#[test]
+fn log_locations_are_optional_on_the_legacy_wire() {
+    use chimera_ipc::api::status::LogPathsInfo;
+    let mut status = test_status_body();
+    let legacy = serde_json::to_value(&status).unwrap();
+    assert!(legacy.get("logs").is_none());
+    let old: StatusResBody<'static> = serde_json::from_value(legacy).unwrap();
+    assert!(old.logs.is_none());
+    status.logs = Some(LogPathsInfo {
+        service_dir: PathBuf::from("/service/logs"),
+        core_dir: None,
+    });
+    let encoded = serde_json::to_value(&status).unwrap();
+    assert!(encoded["logs"].get("core_dir").is_none());
+    assert_eq!(
+        serde_json::from_value::<StatusResBody<'static>>(encoded)
+            .unwrap()
+            .logs,
+        status.logs
+    );
 }
