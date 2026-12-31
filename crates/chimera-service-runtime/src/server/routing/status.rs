@@ -19,6 +19,7 @@ pub async fn status(State(state): State<AppState>) -> (StatusCode, Json<StatusRe
     let status = state.core_manager.status().await;
     let runtime_infos = &state.runtime;
     let res = RBuilder::success(StatusResBody {
+        core_compat_sha256: Some(crate::core_store::policy::digest()),
         version: Cow::Borrowed(crate::consts::APP_VERSION),
         log_query_version: Some(chimera_ipc::api::log::LOG_QUERY_VERSION),
         core_infos: status,

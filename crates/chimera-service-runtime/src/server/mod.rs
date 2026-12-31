@@ -32,6 +32,13 @@ pub async fn run(
     #[cfg(windows)] sids: &[&str],
     #[cfg(not(windows))] sids: (),
 ) -> Result<(), anyhow::Error> {
+    let store = crate::core_store::Store::new(
+        runtime.service_data_dir.clone(),
+        runtime.nyanpasu_app_dir.clone(),
+    );
+    if runtime.service_data_dir.join("cores").try_exists()? {
+        store.recover()?;
+    }
     let runtime_dir =
         camino::Utf8PathBuf::from_path_buf(crate::utils::dirs::service_core_runtime_dir())
             .map_err(|path| anyhow::anyhow!("core runtime dir is not UTF-8: {}", path.display()))?;
@@ -136,6 +143,7 @@ pub async fn run(
     )
     .await?;
     let state = AppState {
+        store,
         logger,
         logs: logs.clone(),
         core_manager: core_manager.clone(),

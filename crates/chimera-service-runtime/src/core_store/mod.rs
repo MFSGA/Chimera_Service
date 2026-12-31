@@ -41,6 +41,21 @@ pub(crate) fn ensure_service_dirs() -> Result<()> {
     Ok(())
 }
 
+/// Existing installations have no private record until their first enrollment.
+#[derive(Debug)]
+pub(crate) struct SidecarGuard(pub Sha256Hex);
+impl chimera_core_manager::spec::ExecutionGuard for SidecarGuard {
+    fn acquire(&self, path: &camino::Utf8Path) -> std::io::Result<Box<dyn Send + Sync>> {
+        let file = File::open(path)?;
+        if !file.metadata()?.is_file()
+            || guard::digest(&file).map_err(std::io::Error::other)? != self.0
+        {
+            return Err(std::io::Error::other(CoreErrorKind::BinaryHashMismatch));
+        }
+        Ok(Box::new(file))
+    }
+}
+
 pub(crate) fn join_error(error: tokio::task::JoinError) -> anyhow::Error {
     match error.try_into_panic() {
         Ok(panic) => std::panic::resume_unwind(panic),
@@ -156,6 +171,9 @@ impl Store {
     pub(crate) fn recover(&self) -> Result<()> {
         let root = self.data_directory()?.child("cores", true)?;
         for core in CoreType::get_supported_cores() {
+            if Slot::new(core).is_err() {
+                continue;
+            }
             if !root.path.join(core.as_ref()).try_exists()? {
                 continue;
             }

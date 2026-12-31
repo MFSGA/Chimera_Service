@@ -140,6 +140,8 @@ pub struct RuntimeInfos<'a> {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct StatusResBody<'a> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_compat_sha256: Option<chimera_core_metadata::Sha256Hex>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_query_version: Option<u32>,
     pub version: Cow<'a, str>,
     pub core_infos: CoreInfos,

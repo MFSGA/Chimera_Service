@@ -60,6 +60,10 @@ impl TestEnv {
         });
         let transparent_proxy = TransparentProxy::new(core_manager.clone());
         let state = AppState {
+            store: crate::core_store::Store::new(
+                runtime.service_data_dir.clone(),
+                runtime.nyanpasu_app_dir.clone(),
+            ),
             logger: crate::server::Logger::new(),
             core_manager,
             hub: EventHub::new(),
@@ -495,6 +499,8 @@ async fn checking_an_unresolvable_config_answers_in_the_envelope() {
         env.state.clone(),
         CoreCheck::PATH,
         &CoreCheckReq {
+            binary_sha256: None,
+            transaction: None,
             core_type: Cow::Borrowed(&core_type),
             config_file: Cow::Borrowed(&missing),
         },
@@ -532,6 +538,7 @@ async fn applying_without_a_core_binary_reports_binary_not_found() {
         &CoreSubmitReq {
             operation_id: Cow::Borrowed(id),
             command: CoreCommandInfo::Reconcile {
+                binary_sha256: None,
                 local_ipc: None,
                 core_type: Cow::Borrowed(&core_type),
                 config: Cow::Borrowed("mixed-port: 7890\n"),
