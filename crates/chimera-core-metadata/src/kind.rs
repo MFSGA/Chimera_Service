@@ -17,14 +17,18 @@ pub enum CoreKind {
 /// For example:
 /// for modern core, such as Mihomo, we prefer the unix socket or named pipe for ipc,
 /// while for legacy core, such as Clash Premium, we prefer the http api.
+#[derive(strum::EnumProperty)]
 pub enum ClashCoreKind {
     #[serde(rename = "mihomo")]
+    #[strum(props(Banner = "Mihomo Meta ", VersionFlag = "-v"))]
     Mihomo,
     #[serde(rename = "clash-rs")]
+    #[strum(props(Banner = "clash-rs ", VersionFlag = "-V"))]
     ClashRust,
     #[serde(rename = "clash")]
     ClashPremium,
     #[serde(rename = "meow")]
+    #[strum(props(Banner = "Meow Meta ", VersionFlag = "-v"))]
     Meow,
     /// Chimera's separately distributed Clash-rs-compatible core. Keep it
     /// distinct from upstream Clash-rs in serialized identity and diagnostics.

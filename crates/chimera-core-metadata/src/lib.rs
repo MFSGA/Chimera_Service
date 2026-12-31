@@ -1,6 +1,8 @@
 mod dist;
 mod error_kind;
 mod feature;
+mod identity;
+pub use identity::{CoreIdentity, Sha256Hex};
 mod kind;
 mod log;
 
