@@ -348,13 +348,21 @@ impl Instance {
         if let Some(strategy) = stop_strategy {
             supervisor = supervisor.stop_strategy(strategy);
         }
-        if let Some(store) = shared.native_store.clone() {
+        {
             let shared = shared.clone();
+            let core = spec.core.clone();
+            let lease = parking_lot::Mutex::new(None);
             supervisor = supervisor.before_spawn(move || {
                 *shared.persistence_error.lock() = None;
-                store
-                    .prepare_spawn()
-                    .map_err(|error| ProcessError::Engine(error.to_string()))
+                if let Some(store) = &shared.native_store {
+                    store
+                        .prepare_spawn()
+                        .map_err(|error| ProcessError::Engine(error.to_string()))?;
+                }
+                *lease.lock() = core
+                    .acquire()
+                    .map_err(|error| ProcessError::Engine(error.to_string()))?;
+                Ok(())
             });
         }
         let supervisor = match supervisor.spawn().await {

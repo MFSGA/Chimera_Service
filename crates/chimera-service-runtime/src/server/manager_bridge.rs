@@ -703,6 +703,7 @@ impl CoreManagerService {
         let kind = core_kind(core_type).map_err(|error| OpError::plain(error.to_string()))?;
         Ok(InstanceSpec {
             core: CoreSpec {
+                execution_guard: None,
                 kind,
                 binary_path,
                 version: None,

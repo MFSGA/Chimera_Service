@@ -387,6 +387,7 @@ mod tests {
         let epoch = Epoch::new(1).unwrap();
         let spec = InstanceSpec {
             core: CoreSpec {
+                execution_guard: None,
                 kind: CoreKind::Mihomo,
                 binary_path: root.join("mihomo"),
                 version: Some("test".into()),

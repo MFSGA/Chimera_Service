@@ -1217,6 +1217,7 @@ mod tests {
         };
         let spec = InstanceSpec {
             core: CoreSpec {
+                execution_guard: None,
                 kind: CoreKind::Mihomo,
                 binary_path: root.join("unused"),
                 version: None,
@@ -1284,6 +1285,7 @@ mod tests {
         };
         let spec = InstanceSpec {
             core: CoreSpec {
+                execution_guard: None,
                 kind: CoreKind::Mihomo,
                 binary_path: root.join("mihomo"),
                 version: Some("test".into()),
@@ -1395,6 +1397,7 @@ mod tests {
         };
         let spec = InstanceSpec {
             core: CoreSpec {
+                execution_guard: None,
                 kind: CoreKind::Mihomo,
                 binary_path: root.join("mihomo"),
                 version: Some("test".into()),
@@ -1476,6 +1479,7 @@ mod tests {
     fn effective_config_snapshots_share_the_committed_document() {
         let spec = InstanceSpec {
             core: CoreSpec {
+                execution_guard: None,
                 kind: CoreKind::Mihomo,
                 binary_path: Utf8PathBuf::new(),
                 version: None,
