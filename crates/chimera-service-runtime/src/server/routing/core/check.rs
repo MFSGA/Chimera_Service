@@ -12,7 +12,14 @@ pub async fn check(
 ) -> (StatusCode, Json<CoreCheckRes<'static>>) {
     match state
         .core_manager
-        .check(&state.runtime, &payload.core_type, &payload.config_file)
+        .check_with_store(
+            &state.runtime,
+            &payload.core_type,
+            &payload.config_file,
+            &state.store,
+            payload.binary_sha256,
+            payload.transaction,
+        )
         .await
     {
         Ok(()) => (StatusCode::OK, Json(RBuilder::success(()))),

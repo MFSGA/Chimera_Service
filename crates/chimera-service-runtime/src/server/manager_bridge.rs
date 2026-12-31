@@ -92,6 +92,17 @@ pub(crate) struct OpError {
 impl OpError {
     /// A failure the service cannot classify. Omitting the kind is correct
     /// here: a guessed one is worse than none.
+    fn from_store(core: &CoreType, error: anyhow::Error) -> Self {
+        let kind = error
+            .downcast_ref()
+            .copied()
+            .unwrap_or(CoreErrorKind::CoreNotIngested);
+        Self::with_kind(
+            kind,
+            format!("{} unavailable: {error}", core.get_executable_name()),
+        )
+    }
+
     fn plain(message: impl Into<String>) -> Self {
         Self {
             kind: None,
@@ -364,7 +375,7 @@ impl CoreManagerService {
             anyhow::bail!(MSG_CORE_ALREADY_RUNNING);
         }
         let spec = self
-            .instance_spec(infos, core_type, config_path)
+            .instance_spec(infos, core_type, config_path, None)
             .map_err(|error| anyhow::anyhow!(error.message))?;
         tracing::info!(
             core_type = %core_type,
@@ -405,12 +416,36 @@ impl CoreManagerService {
     }
 
     /// Dry-run a config against a core binary. Never touches the running core.
-    #[instrument(skip(self, infos))]
+    #[cfg(test)]
     pub async fn check(
         &self,
         infos: &RuntimeInfos,
         core_type: &CoreType,
         config_file: &Path,
+    ) -> Result<(), OpError> {
+        self.check_with_store(
+            infos,
+            core_type,
+            config_file,
+            &Store::new(
+                infos.service_data_dir.clone(),
+                infos.nyanpasu_app_dir.clone(),
+            ),
+            None,
+            None,
+        )
+        .await
+    }
+
+    #[instrument(skip_all)]
+    pub async fn check_with_store(
+        &self,
+        infos: &RuntimeInfos,
+        core_type: &CoreType,
+        config_file: &Path,
+        store: &Store,
+        hash: Option<chimera_core_metadata::Sha256Hex>,
+        transaction: Option<uuid::Uuid>,
     ) -> Result<(), OpError> {
         {
             // Released before the check runs: it spawns the core binary, and
@@ -430,8 +465,19 @@ impl CoreManagerService {
             ))
         })?;
         let config_path = canonical_config_path(config_file).await?;
-        let spec = self.instance_spec(infos, core_type, config_path)?;
+        let spec = match (hash, transaction) {
+            (Some(hash), Some(_)) => {
+                self.managed_spec(infos, store, core_type, hash, transaction, config_path)?
+            }
+            (hash, None) => self.instance_spec(infos, core_type, config_path, hash)?,
+            _ => return Err(OpError::plain("missing core digest")),
+        };
         self.inner.manager.check_config(&spec).await?;
+        if let (Some(hash), Some(id)) = (hash, transaction) {
+            store
+                .checked(core_type, hash, id)
+                .map_err(|e| OpError::from_store(core_type, e))?;
+        }
         Ok(())
     }
 
@@ -504,6 +550,7 @@ impl CoreManagerService {
         let mut echoed_core = None;
         let command = match &request.command {
             CoreCommandInfo::Reconcile {
+                binary_sha256,
                 core_type,
                 local_ipc,
                 config,
@@ -514,7 +561,8 @@ impl CoreManagerService {
                 // the v1 spec builder for both. The placeholder config path is
                 // never read — the config ships as bytes and the control plane
                 // materializes it itself.
-                let mut spec = self.instance_spec(infos, core_type, Utf8PathBuf::new())?;
+                let mut spec =
+                    self.instance_spec(infos, core_type, Utf8PathBuf::new(), *binary_sha256)?;
                 spec.options.local_ipc =
                     local_ipc.map(|settings| chimera_core_manager::LocalIpcSettings {
                         policy: match settings.policy {
@@ -680,11 +728,53 @@ impl CoreManagerService {
     /// missing binary (`:601-616`) — a fact worth classifying. The other two
     /// failures here (a non-UTF-8 directory, an unsupported core kind) stay
     /// unclassified on purpose.
+    fn managed_spec(
+        &self,
+        infos: &RuntimeInfos,
+        store: &Store,
+        core_type: &CoreType,
+        hash: chimera_core_metadata::Sha256Hex,
+        transaction: Option<uuid::Uuid>,
+        config_path: Utf8PathBuf,
+    ) -> Result<InstanceSpec, OpError> {
+        let working_dir =
+            Utf8PathBuf::from_path_buf(infos.nyanpasu_data_dir.clone()).map_err(|path| {
+                OpError::plain(format!("chimera data dir is not UTF-8: {}", path.display()))
+            })?;
+        let (_, locked) = store
+            .resolve(core_type, hash, transaction)
+            .map_err(|err| OpError::from_store(core_type, err))?;
+        let binary_path = Utf8PathBuf::from_path_buf(locked.path.clone())
+            .map_err(|_| OpError::plain("non-UTF-8 binary path"))?;
+        let binding = Binding {
+            store: store.clone(),
+            core: core_type.clone(),
+            hash,
+            transaction,
+        };
+        let kind = core_kind(core_type).map_err(|error| OpError::plain(error.to_string()))?;
+        Ok(InstanceSpec {
+            core: CoreSpec {
+                execution_guard: Some(Arc::new(binding)),
+                kind,
+                binary_path,
+                version: None,
+                features: Vec::new(),
+            },
+            config_path,
+            working_dir,
+            // The manager owns the pid record and points it at its runtime dir.
+            pid_file: None,
+            options: InstanceOptions::default(),
+        })
+    }
+
     fn instance_spec(
         &self,
         infos: &RuntimeInfos,
         core_type: &CoreType,
         config_path: Utf8PathBuf,
+        expected: Option<chimera_core_metadata::Sha256Hex>,
     ) -> Result<InstanceSpec, OpError> {
         let working_dir =
             Utf8PathBuf::from_path_buf(infos.nyanpasu_data_dir.clone()).map_err(|path| {
@@ -693,6 +783,42 @@ impl CoreManagerService {
                     path.display()
                 ))
             })?;
+        if matches!(
+            core_type,
+            CoreType::Clash(
+                ClashCoreType::Mihomo
+                    | ClashCoreType::MihomoAlpha
+                    | ClashCoreType::ClashRust
+                    | ClashCoreType::ClashRustAlpha
+            )
+        ) {
+            let slot = infos
+                .service_data_dir
+                .join("cores")
+                .join(core_type.as_ref());
+            if slot
+                .try_exists()
+                .map_err(|e| OpError::from_store(core_type, e.into()))?
+            {
+                let store = Store::new(
+                    infos.service_data_dir.clone(),
+                    infos.nyanpasu_app_dir.clone(),
+                );
+                if let Some(record) = store
+                    .current(core_type)
+                    .map_err(|e| OpError::from_store(core_type, e))?
+                {
+                    return self.managed_spec(
+                        infos,
+                        &store,
+                        core_type,
+                        expected.unwrap_or(record.binary_sha256),
+                        None,
+                        config_path,
+                    );
+                }
+            }
+        }
         let binary_path = find_binary_path(infos, core_type)
             .map_err(|error| OpError::with_kind(CoreErrorKind::BinaryNotFound, error.to_string()))
             .and_then(|path| {
@@ -703,7 +829,10 @@ impl CoreManagerService {
         let kind = core_kind(core_type).map_err(|error| OpError::plain(error.to_string()))?;
         Ok(InstanceSpec {
             core: CoreSpec {
-                execution_guard: None,
+                execution_guard: expected.map(|hash| {
+                    Arc::new(crate::core_store::SidecarGuard(hash))
+                        as Arc<dyn chimera_core_manager::spec::ExecutionGuard>
+                }),
                 kind,
                 binary_path,
                 version: None,
@@ -2244,3 +2373,5 @@ mod wire_strings {
         );
     }
 }
+
+use crate::core_store::{Store, policy::Binding};

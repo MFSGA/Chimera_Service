@@ -105,6 +105,8 @@ pub enum CoreCommandInfo<'n> {
     /// `error_kind = "invalid_config"` or `"config_check_failed"`).
     Reconcile {
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        binary_sha256: Option<chimera_core_metadata::Sha256Hex>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         local_ipc: Option<LocalIpcSettingsInfo>,
         core_type: Cow<'n, chimera_utils::core::CoreType>,
         /// The full config document, as text. Never a path.
@@ -277,6 +279,7 @@ mod tests {
         let request = CoreSubmitReq {
             operation_id: Cow::Borrowed("0011223344556677-8899aabb-ccddeeff"),
             command: CoreCommandInfo::Reconcile {
+                binary_sha256: None,
                 local_ipc: None,
                 core_type: Cow::Owned(chimera_utils::core::CoreType::Clash(
                     chimera_utils::core::ClashCoreType::Mihomo,

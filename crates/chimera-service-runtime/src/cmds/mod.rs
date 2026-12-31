@@ -117,6 +117,14 @@ pub async fn process() -> Result<(), CommandError> {
     if !is_unprivileged(&cli.command) && !crate::utils::must_check_elevation() {
         return Err(CommandError::PermissionDenied);
     }
+    // File logging can create the data directory before server startup.
+    #[cfg(windows)]
+    if matches!(
+        cli.command,
+        Some(Commands::Install(_) | Commands::Server(_))
+    ) {
+        crate::core_store::ensure_service_dirs()?;
+    }
 
     #[cfg(not(feature = "dev"))]
     {

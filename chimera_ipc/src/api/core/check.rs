@@ -15,6 +15,11 @@ pub const CORE_CHECK_ENDPOINT: &str = "/core/check";
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct CoreCheckReq<'n> {
     pub core_type: Cow<'n, chimera_utils::core::CoreType>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary_sha256: Option<chimera_core_metadata::Sha256Hex>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature="specta",specta(type=Option<String>))]
+    pub transaction: Option<uuid::Uuid>,
     pub config_file: Cow<'n, PathBuf>,
 }
 

@@ -11,6 +11,9 @@ use crate::{health::HealthPolicy, kind::CoreKind};
 /// A host can retain an OS handle across each execution. A failed
 /// revalidation terminates the attempt, including supervisor respawns.
 pub trait ExecutionGuard: std::fmt::Debug + Send + Sync {
+    fn expected_digest(&self) -> Option<chimera_core_metadata::Sha256Hex> {
+        None
+    }
     fn acquire(&self, path: &camino::Utf8Path) -> std::io::Result<Box<dyn Send + Sync>>;
 }
 

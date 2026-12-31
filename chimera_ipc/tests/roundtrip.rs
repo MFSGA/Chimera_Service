@@ -273,6 +273,7 @@ type SharedCapture = Arc<Mutex<Option<CapturedRequest>>>;
 
 fn test_status_body() -> StatusResBody<'static> {
     StatusResBody {
+        core_compat_sha256: None,
         logs: None,
         log_query_version: None,
         version: Cow::Borrowed(TEST_VERSION),
