@@ -22,6 +22,18 @@ dev = []
 name = "chimera_service"
 
 [dependencies]
+chimera-core-metadata = { package = "chimera-service-core-metadata", path = "../chimera-core-metadata" }
+strum = { version = "0.28", features = ["derive"] }
+sha2 = "0.10"
+hex = "0.4"
+flate2 = "1"
+tar = "0.4"
+zip = { version = "0.6.6", default-features = false, features = ["deflate"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+tempfile = "3"
+manifest-core = { git = "https://github.com/libnyanpasu/resources-manifest.git", rev = "94bef8d335abad4ebb0fda861fac2cefc47c047f", default-features = false }
+manifest-metadata = { git = "https://github.com/libnyanpasu/resources-manifest.git", rev = "94bef8d335abad4ebb0fda861fac2cefc47c047f", default-features = false }
+manifest-signature = { git = "https://github.com/libnyanpasu/resources-manifest.git", rev = "94bef8d335abad4ebb0fda861fac2cefc47c047f", default-features = false }
 chimera-logging = { path = "../chimera-logging" }
 tokio = { workspace = true, features = ["full", "test-util"] }
 ctrlc = { version = "3", features = ["termination"] }
@@ -96,7 +108,6 @@ rustc_version = "0.4"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
-tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 chimera-windows-security = { path = '../chimera-windows-security' }
@@ -104,6 +115,5 @@ check_elevation = "0.2.4"
 windows = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-tempfile = "3"
 libc = "0.2"
 whoami = "1"

@@ -1,3 +1,4 @@
+mod core_store;
 mod cmds;
 pub mod consts;
 mod logging;
