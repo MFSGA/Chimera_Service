@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+hex = "0.4"
+strum = { version = "0.28", features = ["derive"] }
 constcat = "0.6"
 enumset = { version = "1", features = ["serde"] }
 schemars = { version = "1", features = ["derive"] }
