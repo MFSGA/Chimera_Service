@@ -1,70 +1,51 @@
 
-## [1.13.0] - 2026-12-02 19:28:20
-
-
-### ⚡ Performance Improvements
-
-- **core-manager:** Port reference mapping diff without root clones by @MFSGA 
-
-
-### ✅ Testing
-
-- **core-manager:** Port reference real core and native store suites by @MFSGA 
-
-- **core-manager:** Port reference config transaction and control plane suites by @MFSGA 
-
-- **core-manager:** Port reference real-process lifecycle integration suites by @MFSGA 
+## [1.14.0] - 2026-12-31 13:40:10
 
 
 ### ✨ Features
 
-- **core-manager:** Port reference Meow TUN patch classification and readback by @MFSGA 
+- **ipc:** Bind managed core checks and startup to verified service records by @MFSGA 
 
-- **core-manager:** Adopt reference startup orphan quarantine by @MFSGA 
+- **manager:** Guard program execution on probe, check and respawn by @MFSGA 
 
-- **ipc:** Expose reference service log directory status by @MFSGA 
+- **metadata:** Share validated core identities and binary digests by @MFSGA 
 
-- **logging:** Adopt ref bounded file log sessions and service IPC by @MFSGA 
-
-- **process:** Port reference orphan reap errors and bounded record IO by @MFSGA 
-
-- **service:** Port reference native store ownership and controller access by @MFSGA 
-
-- **service:** Port reference request middleware and contract routing by @MFSGA 
+- **service:** Verify signed core archives and stage checked transactions by @MFSGA 
 
 
-### 🐛 Bug Fixes
+### 🧹 Miscellaneous Tasks
 
-- **ci:** Quote named pipe retry test command by @MFSGA 
+- **deps:** Update rust crate serde_json to v1.0.157 (#129) by @MFSGA  in [#129](https://github.com/MFSGA/Chimera_Service/pull/129)
 
-- **logging:** Port reference log filesystem retry and safe degradation by @MFSGA 
+- **deps:** Update rust crate serde to v1.0.230 (#128) by @MFSGA  in [#128](https://github.com/MFSGA/Chimera_Service/pull/128)
 
-- **process:** Tolerate epoch record disappearance during read by @MFSGA 
+- **deps:** Update rust crate os_pipe to v1.2.4 (#127) by @MFSGA  in [#127](https://github.com/MFSGA/Chimera_Service/pull/127)
 
+- **deps:** Update rust crate memchr to v2.8.4 (#126) by @MFSGA  in [#126](https://github.com/MFSGA/Chimera_Service/pull/126)
 
-### 🔨 Refactor
+- **deps:** Update rust crate chrono to v0.4.46 (#125) by @MFSGA  in [#125](https://github.com/MFSGA/Chimera_Service/pull/125)
 
-- **dns:** Adopt reference best-effort lifecycle convergence by @MFSGA 
+- **deps:** Update rust crate hyper-util to v0.1.22 (#124) by @MFSGA  in [#124](https://github.com/MFSGA/Chimera_Service/pull/124)
 
-- **io:** Align filesystem failure policy with ref by @MFSGA 
+- **deps:** Update rust crate ipnet to v2.12.3 (#123) by @MFSGA  in [#123](https://github.com/MFSGA/Chimera_Service/pull/123)
 
-- **ipc:** Adopt reference reqwest transport and local socket roundtrips by @MFSGA 
+- **deps:** Update rust crate ctrlc to v3.5.4 (#122) by @MFSGA  in [#122](https://github.com/MFSGA/Chimera_Service/pull/122)
 
-- **ipc:** Adopt reference shared operation contract by @MFSGA 
+- **deps:** Update rust crate clap_complete to v4.6.12 (#121) by @MFSGA  in [#121](https://github.com/MFSGA/Chimera_Service/pull/121)
 
-- **service:** Adopt reference system service lifecycle commands by @MFSGA 
+- **deps:** Update rust crate clap to v4.6.10 (#120) by @MFSGA  in [#120](https://github.com/MFSGA/Chimera_Service/pull/120)
 
-- **service:** Align reference shutdown and injected logger by @MFSGA 
+- **deps:** Update rust crate anyhow to v1.0.105 (#119) by @MFSGA  in [#119](https://github.com/MFSGA/Chimera_Service/pull/119)
 
-- **service:** Adopt reference runtime library and thin executable by @MFSGA 
+- **deps:** Update renovatebot/github-action action to v46.3.15 (#118) by @MFSGA  in [#118](https://github.com/MFSGA/Chimera_Service/pull/118)
 
-- **windows:** Extract reference security crate and controller ACL tests by @MFSGA 
+- Apply linting fixes with rustfmt by @github-actions[bot]  in [#131](https://github.com/MFSGA/Chimera_Service/pull/131)
 
 -----------------
 
 
 
-**Full Changelog**: https://github.com/MFSGA/Chimera_Service/compare/v1.12.0...v1.13.0
+**Full Changelog**: https://github.com/MFSGA/Chimera_Service/compare/v1.13.0...v1.14.0
 
 
 
